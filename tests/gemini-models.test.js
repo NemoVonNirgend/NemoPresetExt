@@ -79,7 +79,7 @@ function fixture(settings = {}, { memory = {}, startupSettings = settings } = {}
     return { selects, events, types, changes, observers, settings, addOption, start, notifyChange, memory, memoryWrites };
 }
 
-const modelIds = ['gemini-4-carbon', 'gemini-4-argon', 'gemini-4-hydrogen', 'gemini-3.8-flash'];
+const modelIds = ['gemini-4-carbon', 'gemini-4-argon', 'gemini-4-hydrogen', 'gemini-4-neon', 'gemini-3.8-flash'];
 
 test('both providers gain all managed model IDs without changing an existing selection', () => {
     const h = fixture({ google_model: 'gemini-2.5-pro', vertexai_model: 'gemini-2.5-pro' });

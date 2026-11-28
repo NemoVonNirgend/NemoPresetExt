@@ -2,7 +2,7 @@
 
 NemoPresetExt is the complete Nemo prompt workstation for SillyTavern. It combines prompt organization, preset and character navigation, reasoning capture, prompt directives, custom dividers, NemoEngine installation, and Nemo Hub in one extension.
 
-**Version:** 6.0.29-beta.6
+**Version:** 6.0.29-beta.7
 
 **Homepage:** https://github.com/NemoVonNirgend/NemoPresetExt
 
@@ -21,6 +21,12 @@ NemoStart is enabled by default. Toggle it in **Extensions → NemoPresetExt →
 ### Scroll to load older messages
 
 In **Extensions → NemoPresetExt → Chat history**, enable **Load older messages as you scroll up**. SillyTavern opens the chat with the number of rows set in **# Messages to Load** and renders older messages in batches as you reach the top. **Show more messages** stays available. The setting is off by default and applies immediately. A **# Messages to Load** value of 0 displays the entire chat as usual.
+
+### 6.0.29 beta.7 · Gemini 4 Neon
+
+Adds `gemini-4-neon` to **Google AI Studio** and **Vertex AI** in Chat Completion connections under **Nemo Models**. Neon uses the existing per-provider selection backups, page-reload recovery, and model-list refresh handling. Native or CustomModels entries take precedence without duplicate Nemo entries.
+
+Update NemoPresetExt and fully reload SillyTavern, then select `gemini-4-neon` in your Google provider's model picker. No preset reimport is needed. Provider access and request support depend on your Google account and SillyTavern version.
 
 ### 6.0.29 beta · Ghost prompt storage
 
