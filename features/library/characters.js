@@ -1,5 +1,5 @@
 import { getContext } from '../../../../../extensions.js';
-import { button, detail, el, facts } from './controls.js';
+import { button, countLabel, detail, el, facts } from './controls.js';
 import { characterInfo } from './model.js';
 import { editProfile } from './profiles.js';
 
@@ -26,7 +26,7 @@ export async function characterPreview(library, card, box, signal) {
     const chats = el('small', 'nl-muted', 'Checking chats…');
     box.append(image, button('Character profile', () => editProfile(library, card), 'sliders'), chats);
     void post('chats', card.avatar, signal).then(result => {
-        chats.textContent = result.error ? 'Chat count unavailable' : `${Object.keys(result).length} chats`;
+        chats.textContent = result.error ? 'Chat count unavailable' : countLabel(Object.keys(result).length, 'chat');
     }).catch(() => { chats.textContent = 'Chat count unavailable'; });
     const full = await fullCard(card, signal);
     if (signal.aborted) return;

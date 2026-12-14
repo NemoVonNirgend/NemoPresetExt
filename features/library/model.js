@@ -79,11 +79,21 @@ export function summarize(preset, profile) {
             (ext.nemoGhostCatalog || prompts.some(p => p.nemoPromptBody)) && 'Stored prompts'].filter(Boolean) };
 }
 
+function savedModel(preset, provider) {
+    // Chat Completion presets retain inactive providers' models alongside the selected one.
+    if (!provider) return preset.model ?? preset.openai_model ?? preset.custom_model ?? preset.claude_model;
+    const field = provider === 'makersuite' ? 'google_model' : `${provider}_model`;
+    const model = preset[field] ?? preset.model;
+    // OpenRouter can delegate model selection to the user's website settings.
+    return provider === 'openrouter' && model === 'OR_Website' ? null : model;
+}
+
 export function metrics(preset, profile) {
     const summary = summarize(preset, profile);
+    const provider = preset.chat_completion_source ?? preset.source ?? preset.api;
     return {
-        Provider: preset.chat_completion_source ?? preset.source ?? preset.api,
-        Model: preset.model ?? preset.openai_model ?? preset.custom_model ?? preset.claude_model,
+        Provider: provider,
+        Model: savedModel(preset, provider),
         Context: preset.openai_max_context ?? preset.max_context ?? preset.max_context_length ?? preset.max_length,
         Response: preset.openai_max_tokens ?? preset.max_tokens ?? preset.genamt,
         Temperature: preset.temperature ?? preset.temp, 'Top P': preset.top_p, 'Top K': preset.top_k,

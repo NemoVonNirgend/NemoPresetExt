@@ -5,7 +5,7 @@ import { generateUUID } from '../../core/utils.js';
 import { digest } from '../../core/sha256.js';
 import { historyFor, installBackups, savedPreset } from './history.js';
 import { comparePrompts, metrics, restorePrompt, summarize } from './model.js';
-import { button, confirmPanel, detail, display, el, facts, field, notify, panel } from './controls.js';
+import { button, confirmPanel, countLabel, detail, display, el, facts, field, notify, panel } from './controls.js';
 
 const account = () => accountsEnabled ? currentUser?.handle : 'default-user';
 const profile = () => promptManager?.activeCharacter?.id;
@@ -50,7 +50,7 @@ async function compare(left, right, a, b) {
     const root = panel('Compare presets', 'Highlighted settings differ. Prompt changes run from left to right.');
     changesTable(root, a, b, metrics(left, profile()), metrics(right, profile()));
     const changes = comparePrompts(left, right, profile());
-    root.append(el('h4', '', `${changes.length} prompt changes`));
+    root.append(el('h4', '', countLabel(changes.length, 'prompt change')));
     if (changes.length) {
         const select = field(root, 'Inspect changes', changes[0].id, changes.map(c => [c.id, `${(c.y || c.x).name} · ${c.reasons.join(', ')}`]));
         const box = el('div', 'nl-compare');
@@ -120,7 +120,7 @@ export async function openHistory(library, name) {
     const list = el('div', 'nl-history');
     async function refresh() {
         const versions = await store.list();
-        list.replaceChildren(el('h4', '', `${versions.length} restore points`));
+        list.replaceChildren(el('h4', '', countLabel(versions.length, 'restore point')));
         for (const revision of versions) {
             const entry = panel(revision.title, new Date(revision.time).toLocaleString());
             if (revision.note) entry.append(el('p', 'nl-prose', revision.note));

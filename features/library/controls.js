@@ -1,5 +1,9 @@
 import { callGenericPopup, POPUP_TYPE } from '../../../../../popup.js';
 
+export function countLabel(count, singular, plural = singular + 's') {
+    return `${count.toLocaleString()} ${count === 1 ? singular : plural}`;
+}
+
 export function el(tag, cls, text) {
     const node = document.createElement(tag);
     if (cls) node.className = cls;

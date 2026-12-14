@@ -1,7 +1,7 @@
 import { getContext } from '../../../../../extensions.js';
 import { generateUUID } from '../../core/utils.js';
 import { home, trail, matches, characterInfo } from './model.js';
-import { button, el, field, notify, panel, confirmPanel } from './controls.js';
+import { button, countLabel, el, field, notify, panel, confirmPanel } from './controls.js';
 import { fullCard, characterPreview } from './characters.js';
 import { compareNames, presetPreview } from './versions.js';
 import { LibraryGrid } from './grid.js';
@@ -508,7 +508,7 @@ export class Library {
             }
             return ui.currentSort === 'name-desc' ? b.name.localeCompare(a.name) : a.name.localeCompare(b.name);
         });
-        this.count.textContent = `${items.length.toLocaleString()} items`;
+        this.count.textContent = countLabel(items.length, 'item');
         this.clear.hidden = !search && !global && !active;
         this.filterButton.classList.toggle('nl-active', active);
         this.paintNavigation();
