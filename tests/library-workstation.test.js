@@ -52,6 +52,38 @@ test('metadata estimates select the correct order and use cold character counts'
     assert.deepEqual(summarize(data,1).sections,['=== Header ===']);
 });
 
+test('library metrics select the saved provider model when several model fields are populated', () => {
+    const models = {
+        openai_model: 'openai-test', zai_model: 'glm-5.3', claude_model: 'claude-test',
+        custom_model: 'custom-test', google_model: 'studio-test', vertexai_model: 'vertex-test',
+        openrouter_model: 'vendor/model', azure_openai_model: 'azure-test',
+    };
+    for (const [source, expected] of Object.entries({
+        openai: 'openai-test', zai: 'glm-5.3', claude: 'claude-test', custom: 'custom-test',
+        makersuite: 'studio-test', vertexai: 'vertex-test', openrouter: 'vendor/model', azure_openai: 'azure-test',
+    })) {
+        const info = metrics({ ...models, chat_completion_source: source });
+        assert.equal(info.Provider, source);
+        assert.equal(info.Model, expected, source);
+    }
+});
+
+test('a change to just the active model is visible in a preset comparison', () => {
+    const left = { chat_completion_source: 'zai', openai_model: 'inactive', zai_model: 'glm-5.3' };
+    const right = { ...left, zai_model: 'glm-5.4' };
+    assert.deepEqual([metrics(left).Model, metrics(right).Model], ['glm-5.3', 'glm-5.4']);
+});
+
+test('missing provider models never borrow another provider’s value, and legacy presets keep their model', () => {
+    const incomplete = { chat_completion_source: 'custom', openai_model: 'inactive' };
+    assert.equal(metrics(incomplete).Model, undefined);
+    assert.equal(metrics({ ...incomplete, model: 'explicit' }).Model, 'explicit');
+    assert.equal(metrics({ ...incomplete, model: 'generic', custom_model: 'specific' }).Model, 'specific');
+    assert.equal(metrics({ chat_completion_source: 'openrouter', openrouter_model: 'OR_Website' }).Model, null);
+    assert.equal(metrics({ model: 'local', openai_model: 'other' }).Model, 'local');
+    assert.equal(metrics({ openai_model: 'legacy' }).Model, 'legacy');
+});
+
 test('prompt comparison detects switches, order, text, additions and removals', () => {
     const left = library(), right = library();
     right.prompts[0].content='new';

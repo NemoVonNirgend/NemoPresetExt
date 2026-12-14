@@ -46,7 +46,10 @@ async function run(browser) {
             const file = route.slice(base.length);
             return r.fulfill({ path:file, contentType:file.endsWith('js') ? 'text/javascript' : file.endsWith('css') ? 'text/css' : 'text/html' });
         }
-        if (route === '/api/characters/chats') return r.fulfill({json:[{},{}]});
+        if (route === '/api/characters/chats') {
+            const {avatar_url}=r.request().postDataJSON();
+            return r.fulfill({json:avatar_url==='C1.png'?[{}]:[{},{}]});
+        }
         if (route === '/api/characters/get') return r.fulfill({json:{avatar:'C9.png',name:'Character 0009',chat_size:9,
             data:{creator:'Local',tags:['Day'],first_mes:'Hello',character_book:{entries:[]}}}});
         if (route === '/api/presets/save') return r.fulfill({json:{name:'Alpha'}});
@@ -72,6 +75,7 @@ async function run(browser) {
         };
         const select=document.querySelector('select');
         const presets=['Alpha','Beta'].map((name,i)=>({temperature:i+0.3,
+            chat_completion_source:'zai',openai_model:'inactive',zai_model:i?'glm-5.4':'glm-5.3',
             prompts:[{identifier:'test',name:'Main',content:name+' content'}],
             prompt_order:[{character_id:100001,order:[{identifier:'test',enabled:!!i}]}]}));
         window.pm={serviceSettings:{preset_settings_openai:'Alpha'},activeCharacter:{id:100001},
@@ -108,6 +112,7 @@ async function run(browser) {
         await snap('desktop');
         await page.keyboard.press('ArrowRight');
         assert.equal(await state(()=>c.selectedCharacter.avatar),'C1.png');
+        await page.getByText('1 chat',{exact:true}).waitFor();
         await btn('Pin');
         assert.equal(await state(()=>c.mainView.firstChild.dataset.id),'C1.png');
         await btn('Undo organization change');
@@ -135,6 +140,7 @@ async function run(browser) {
         await btn('Reset search and filters');
         await btn('Unplayed');
         assert.equal(await state(()=>c.library.grid.items.length),1);
+        assert.equal(await page.locator('.nl-count').innerText(),'1 item');
         await btn('Reset search and filters');
         await state(()=>{
             ctx.characterId=101;
@@ -163,6 +169,7 @@ async function run(browser) {
         await page.getByLabel('NemoLore story profile').selectOption('epic');
         await page.getByLabel('Also enable global lorebooks').selectOption('Atlas');
         await btn('Capture current switches');
+        await page.getByText('Alpha · 1 switch',{exact:true}).waitFor();
         await btn('Save profile');
         await page.locator('#char-manager-load-btn').click();
         await btn('Load character only');
@@ -177,14 +184,19 @@ async function run(browser) {
         await page.setViewportSize({width:1350,height:860});
         await state(async()=>{window.n=createNavigator();await n.open();});
         await page.locator('.preset').first().click();
+        await page.locator('.nl-preview').getByText('glm-5.3',{exact:true}).waitFor();
         await snap('preset');
         await btn('Compare');
         await page.getByText('Beta content',{exact:true}).waitFor();
+        const modelRow=page.locator('.nl-table tr.nl-changed').filter({hasText:'Model'});
+        assert.deepEqual(await modelRow.locator('td').allTextContents(),['Model','glm-5.3','glm-5.4']);
+        await page.getByText('1 prompt change',{exact:true}).waitFor();
         await btn('Close');
         await btn('History');
         await page.getByLabel('Restore point name').fill('Original');
         await btn('Save restore point');
         await page.getByText('Original',{exact:true}).waitFor();
+        await page.getByText('1 restore point',{exact:true}).waitFor();
         await btn('Close');
         await state(async()=>{
             catalog[0].temperature=2;

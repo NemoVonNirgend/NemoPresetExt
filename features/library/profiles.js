@@ -1,6 +1,6 @@
 import { getContext } from '../../../../../extensions.js';
 import { promptManager } from '../../../../../openai.js';
-import { button, confirmPanel, el, facts, field, notify, panel } from './controls.js';
+import { button, confirmPanel, countLabel, el, facts, field, notify, panel } from './controls.js';
 
 const loreProfiles = [['short-rp','Short RP'], ['long-form','Long Form'], ['episodic','Episodic'], ['epic','Epic']];
 const empty = ['', 'Leave unchanged'];
@@ -45,7 +45,7 @@ export async function editProfile(library, card) {
     for (const opt of books.options) opt.selected = old.books?.includes(opt.value) || false;
     let snapshot = old.snapshot;
     const status = el('div', 'nl-muted');
-    function update() { status.textContent = snapshot ? `${snapshot.name} · ${snapshot.rows.length} switches` : 'No prompt snapshot'; }
+    function update() { status.textContent = snapshot ? `${snapshot.name} · ${countLabel(snapshot.rows.length, 'switch', 'switches')}` : 'No prompt snapshot'; }
     update();
     root.append(status, button('Capture current switches', () => {
         snapshot = capture();
