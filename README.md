@@ -2,7 +2,7 @@
 
 NemoPresetExt is the complete Nemo prompt workstation for SillyTavern. It combines prompt organization, preset and character navigation, reasoning capture, prompt directives, custom dividers, NemoEngine installation, and Nemo Hub in one extension.
 
-**Version:** 6.0.29-beta.8
+**Version:** 6.0.29-beta.9
 
 **Homepage:** https://github.com/NemoVonNirgend/NemoPresetExt
 
@@ -21,6 +21,10 @@ NemoStart is enabled by default. Toggle it in **Extensions → NemoPresetExt →
 ### Scroll to load older messages
 
 In **Extensions → NemoPresetExt → Chat history**, enable **Load older messages as you scroll up**. SillyTavern opens the chat with the number of rows set in **# Messages to Load** and renders older messages in batches as you reach the top. **Show more messages** stays available. The setting is off by default and applies immediately. A **# Messages to Load** value of 0 displays the entire chat as usual.
+
+### 6.0.29 beta.9 · Optional integration checks
+
+The setup report now distinguishes installed preset slots from optional global variables with content. It lists names only. Empty variables are normal when NemoLore or Guides supplies context directly. Populated globals may outlive the chat that created them.
 
 ### 6.0.29 beta.8 · GLM-5.3 and GLM-5.4
 

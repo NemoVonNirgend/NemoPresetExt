@@ -166,6 +166,13 @@ test('host adapter imports the chosen asset, awaits native selection, and rememb
     applied.resolve(); await pending;
     assert.equal((await api.getNemoEngineSetupReport({ presetId: 'full' })).hasErrors, false);
     assert.equal((await api.getNemoEngineSetupReport({ presetId: 'full' })).hasWarnings, false);
+    const empty = await api.getNemoEngineSetupReport({ presetId: 'full' });
+    assert.equal(empty.optionalVariables.some(v => v.populated), false);
+    extensionSettings.variables = { global: { NemoLoreTimeline: 'private memory', NemoGuidesInstructions: '   ' } };
+    const live = await api.getNemoEngineSetupReport({ presetId: 'full' });
+    assert.equal(live.optionalVariables.filter(v => v.populated).length, 1);
+    assert.ok(live.checks.some(check => check.state === 'info' && check.detail.includes('NemoLoreTimeline')));
+    assert.ok(!JSON.stringify(live).includes('private memory'));
     macroReady = false;
     const blocked = await api.getNemoEngineSetupReport({ presetId: 'full' });
     assert.equal(blocked.hasErrors, true);

@@ -63,7 +63,7 @@ export const NEMO_EXTENSION_CATALOG = Object.freeze([
         id: 'NemoRewrite',
         name: 'Nemo Rewrite',
         repository: 'https://github.com/NemoVonNirgend/NemoRewrite',
-        description: 'Selection-based rewriting, shortening, expansion, custom editing, deletion, undo, and optional NemoLore preference evidence.',
+        description: 'Selection-based rewriting, shortening, expansion, custom editing, deletion, undo, and opt-in review notes in NemoLore 1.4.0-rc.6 or newer.',
         category: 'Writing Tools',
         icon: 'fa-solid fa-wand-magic-sparkles',
         recommended: false,

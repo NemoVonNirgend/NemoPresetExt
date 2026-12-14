@@ -279,6 +279,20 @@ export async function getNemoEngineSetupReport({ presetId = DEFAULT_PRESET_ID } 
         detail: report.activeName ? `Active preset: ${report.activeName}.` : 'No active OpenAI preset detected yet.',
     });
 
+    // Slot presence is a preset property. A global value can be stale or
+    // supplied by a user, so never infer provider activity or copy its text.
+    const globals = extension_settings.variables?.global ?? {};
+    report.optionalVariables = CORE_PACK_VARIABLE_SLOTS.map(({ name }) => ({
+        name, populated: typeof globals[name] === 'string' && Boolean(globals[name].trim()),
+    }));
+    const populated = report.optionalVariables.filter(slot => slot.populated);
+    report.checks.push({
+        state: 'info',
+        label: 'Optional global variables with content',
+        detail: (populated.length ? populated.map(slot => slot.name).join(', ') : 'None')
+            + '. These values can persist across chats. NemoLore and Guides can supply context separately. This check does not verify the outgoing prompt.',
+    });
+
     if (report.activeIsInstalled && globalThis.NemoColdPrompts?.getMacroEngineStatus) {
         const macro = globalThis.NemoColdPrompts.getMacroEngineStatus();
         report.checks.push({ state: macro.ready ? 'ok' : 'error',
