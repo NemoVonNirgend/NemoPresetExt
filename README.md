@@ -2,7 +2,7 @@
 
 NemoPresetExt is the complete Nemo prompt workstation for SillyTavern. It combines prompt organization, preset and character navigation, reasoning capture, prompt directives, custom dividers, NemoEngine installation, and Nemo Hub in one extension.
 
-**Version:** 6.0.29-beta.7
+**Version:** 6.0.29-beta.8
 
 **Homepage:** https://github.com/NemoVonNirgend/NemoPresetExt
 
@@ -21,6 +21,12 @@ NemoStart is enabled by default. Toggle it in **Extensions → NemoPresetExt →
 ### Scroll to load older messages
 
 In **Extensions → NemoPresetExt → Chat history**, enable **Load older messages as you scroll up**. SillyTavern opens the chat with the number of rows set in **# Messages to Load** and renders older messages in batches as you reach the top. **Show more messages** stays available. The setting is off by default and applies immediately. A **# Messages to Load** value of 0 displays the entire chat as usual.
+
+### 6.0.29 beta.8 · GLM-5.3 and GLM-5.4
+
+Reload SillyTavern and choose **Chat Completion → Z.ai → Nemo Models**. Both `glm-5.3` and `glm-5.4` require thinking. Nemo enables it for these requests without changing your Show Thoughts preference. SillyTavern's native Z.ai backend uses the provider default of **Max**.
+
+To choose a thinking level, use **Custom (OpenAI-compatible)** with your Z.ai key, the exact model ID above, and `https://api.z.ai/api/paas/v4` or `https://api.z.ai/api/coding/paas/v4` for Coding Plan. In the chat completion preset, set **Reasoning Effort** to **Low**, **High**, or **Maximum**. Minimum maps to Low and Medium maps to High. Auto keeps any effort in Additional Parameters or uses the provider default. [Z.ai thinking settings](https://docs.z.ai/guides/overview/migrate-to-glm-new)
 
 ### 6.0.29 beta.7 · Gemini 4 Neon
 

@@ -367,3 +367,25 @@ test('late and replaced selectors bind on host events; cleanup disconnects and s
     assert.equal(replacement.options.length, modelIds.length + 1);
     next.dispose();
 });
+
+test('Z.ai picker recovers a saved selection and preserves native options on cleanup', async () => {
+    const { createZaiPicker } = await import('../features/zai-models/controller.js');
+    const h = fixture({ zai_model: '' });
+    const select = new Element('select');
+    const native = h.addOption(select, 'glm-5.3');
+    const picker = createZaiPicker({
+        document: {
+            querySelector: id => id === '#model_zai_select' ? select : null,
+            createElement: tag => new Element(tag),
+        },
+        getSettings: () => h.settings,
+        getModelMemory: () => ({ zai_model: 'glm-5.4' }),
+        notifyChange: target => { h.settings.zai_model = target.value; },
+        events: h.events, types: h.types,
+    });
+    h.events.emit(h.types.APP_READY);
+    assert.equal(h.settings.zai_model, 'glm-5.4');
+    assert.deepEqual(select.options.map(o => o.value), ['glm-5.4', 'glm-5.3']);
+    picker.dispose();
+    assert.deepEqual(select.options, [native]);
+});
