@@ -1,6 +1,10 @@
+import { repairFolders, removeFolder, moveItems, updateStar } from '../../core/browser-library.js';
+import { Library } from '../library/browser.js';
+import { applyProfile, reviewProfile } from '../library/profiles.js';
+import storage from '../../core/storage-migration.js';
 import { callGenericPopup, POPUP_TYPE } from '../../../../../popup.js';
 import { getContext } from '../../../../../extensions.js';
-import { LOG_PREFIX, generateUUID, debounce, NEMO_FAVORITE_CHARACTERS_KEY, getExtensionPath } from '../../core/utils.js';
+import { LOG_PREFIX, generateUUID, debounce, getExtensionPath } from '../../core/utils.js';
 import { loadCharacterMetadata, saveCharacterMetadata, updateMetadataTimestamp } from './character-manager.js';
 import { selectCharacterById } from '../../../../../../script.js';
 
@@ -15,7 +19,6 @@ export class CharacterManagerUI {
         this.lastSelectedItem = null;
         this.viewMode = 'grid';
         this.currentSort = 'name-asc';
-        this.currentFilter = 'all';
         this.isInitialized = false;
         this.allCharacters = [];
         this.metadata = { folders: {}, characters: {} };
@@ -38,6 +41,7 @@ export class CharacterManagerUI {
         this.sortBtn = this.element.querySelector('#char-manager-sort-btn');
         this.filterBtn = this.element.querySelector('#char-manager-filter-btn');
 
+        this.library = new Library(this, this.element.querySelector('.nemo-character-manager-content-wrapper'), () => saveCharacterMetadata(this.metadata));
         // Add event listeners
         this.loadBtn.addEventListener('click', () => this.loadSelectedCharacter());
         this.newFolderBtn.addEventListener('click', () => this.createNewFolder());
@@ -63,11 +67,16 @@ export class CharacterManagerUI {
 
         // Load metadata from localStorage
         this.metadata = loadCharacterMetadata();
+        if (repairFolders(this.metadata)) saveCharacterMetadata(this.metadata);
+        this.selectedCharacter = null;
+        this.bulkSelection.clear();
+        this.searchInput.value = '';
 
-        // Fetch all characters from the backend
+        // Reuse ST’s list. Fetch only when it has not been initialized.
         const context = getContext();
-        await context.getCharacters();
-        this.allCharacters = [...context.characters];
+        if (!context.characters?.length) await context.getCharacters();
+        this.allCharacters = [...getContext().characters];
+        this.library.start();
 
         // Reset path and render
         this.currentPath = [{ id: 'root', name: 'Home' }];
@@ -76,13 +85,15 @@ export class CharacterManagerUI {
         callGenericPopup(this.element, POPUP_TYPE.DISPLAY, '', {
             wide: true,
             large: true,
+            onClose: () => {
+                this.library.stop();
+            },
         });
     }
 
     render() {
         this.renderBreadcrumbs();
         this.renderGridView();
-        this.updateLoadButton();
         this.updateHeaderControls();
     }
 
@@ -109,113 +120,45 @@ export class CharacterManagerUI {
     }
 
     renderGridView() {
-        const currentFolderId = this.currentPath[this.currentPath.length - 1].id;
-        const searchTerm = this.searchInput.value.toLowerCase().trim();
-
-        let items = [];
-        // Add folders to the items list
-        Object.values(this.metadata.folders).forEach(folder => {
-            if (folder.parentId === currentFolderId) {
-                items.push({ type: 'folder', data: folder, id: folder.id, name: folder.name });
-            }
-        });
-
-        // Add characters to the items list
-        this.allCharacters.forEach(character => {
-            const meta = this.metadata.characters[character.avatar] || {};
-            const isUncategorized = !meta.folderId;
-            const isInCurrentFolder = meta.folderId === currentFolderId;
-            const isInRootAndCurrentIsRoot = isUncategorized && currentFolderId === 'root';
-            if (isInCurrentFolder || isInRootAndCurrentIsRoot) {
-                items.push({ type: 'character', data: character, id: character.avatar, name: character.name });
-            }
-        });
-
-        // Filtering
-        items = items.filter(item => {
-            // Search term filtering
-            if (searchTerm) {
-                const nameMatch = item.name.toLowerCase().includes(searchTerm);
-
-                // If it's a character, also check tags
-                if (item.type === 'character') {
-                    const tagMatch = item.data.tags && Array.isArray(item.data.tags)
-                        ? item.data.tags.some(tag => tag.toLowerCase().includes(searchTerm))
-                        : false;
-                    if (!nameMatch && !tagMatch) return false;
-                } else {
-                    // For folders, only search by name
-                    if (!nameMatch) return false;
-                }
-            }
-
-            // Category filtering
-            if (this.currentFilter === 'uncategorized' && item.type === 'character' && item.data.folderId) return false;
-            if (this.currentFilter === 'favorites') {
-                if (item.type === 'folder') return false; // Only show characters in favorites view
-                const favorites = JSON.parse(localStorage.getItem(NEMO_FAVORITE_CHARACTERS_KEY) || '[]');
-                return favorites.includes(item.data.filename || item.data.avatar);
-            }
-
-            return true;
-        });
-
-        // Sorting
-        items.sort((a, b) => {
-            if (a.type === 'folder' && b.type !== 'folder') return -1;
-            if (a.type !== 'folder' && b.type === 'folder') return 1;
-
-            switch (this.currentSort) {
-                case 'name-desc': return b.name.localeCompare(a.name);
-                case 'name-asc':
-                default: return a.name.localeCompare(b.name);
-            }
-        });
-
-        this.mainView.className = `view-mode-${this.viewMode}`;
-        const fragment = document.createDocumentFragment();
-
-        if (items.length === 0) {
-            const emptyEl = document.createElement('div');
-            emptyEl.className = 'char-manager-empty-state';
-            const emptyHeading = document.createElement('h3');
-            emptyHeading.textContent = searchTerm ? `No results for "${searchTerm}"` : 'This folder is empty.';
-            emptyEl.appendChild(emptyHeading);
-            fragment.appendChild(emptyEl);
-        } else {
-            items.forEach(item => {
-                const itemEl = (this.viewMode === 'grid') ? this.createGridItem(item) : this.createListItem(item);
-                fragment.appendChild(itemEl);
-            });
+        if (this.indexSource !== this.allCharacters) {
+            this.indexSource = this.allCharacters;
+            this.byAvatar = new Map(this.allCharacters.map(item => [item.avatar, item]));
         }
-
-        this.mainView.innerHTML = '';
-        this.mainView.appendChild(fragment);
+        this.stars = new Set(storage.getFavoriteCharacters());
         this.renderFavoritesSidebar();
+        this.library.render();
+    }
+
+    saveMetadata() {
+        this.library.beforeSave();
+        saveCharacterMetadata(this.metadata);
     }
 
     updateLoadButton() {
-        this.loadBtn.disabled = !this.selectedCharacter;
+        this.loadBtn.disabled = !this.selectedCharacter || this.bulkSelection.size > 0;
+        this.loadBtn.innerHTML = this.bulkSelection.size
+            ? `${this.bulkSelection.size} selected` : '<i class="fa-solid fa-upload"></i> Load Character';
     }
 
     async loadSelectedCharacter() {
-        if (!this.selectedCharacter) return;
-
+        const card = this.selectedCharacter;
+        if (!card || this.loading) return;
+        this.loading = true;
         try {
-            const context = getContext();
-            const characterIndex = context.characters.findIndex(c => c.avatar === this.selectedCharacter.avatar);
-
-            if (characterIndex !== -1) {
-                await selectCharacterById(characterIndex);
-                const closeButton = this.element.closest('.popup_outer, dialog.popup')?.querySelector('.popup-button-close');
-                if (closeButton) closeButton.click();
-            } else {
-                throw new Error('Character not found in global character list.');
-            }
+            const profile = await reviewProfile(this.library, card);
+            if (this.library.closed || this.selectedCharacter !== card) return;
+            const id = getContext().characters.findIndex(c => c.avatar === card.avatar);
+            if (id < 0) throw new Error('Character no longer exists.');
+            await selectCharacterById(id);
+            const ctx = getContext();
+            if (ctx.characters[ctx.characterId]?.avatar !== card.avatar) throw new Error('Character switch did not complete.');
+            this.library.remember(card.avatar);
+            await applyProfile(card, profile);
+            this.element.closest('.popup_outer, dialog.popup')?.querySelector('.popup-button-close')?.click();
         } catch (error) {
-            console.error(`Error loading character ${this.selectedCharacter.name}:`, error);
-            toastr.error(`Failed to load character: ${this.selectedCharacter.name}`);
-        }
+            console.error('Character selection failed', error);
+            toastr.error('Character selection failed. Refresh the library.');
+        } finally { this.loading = false; }
     }
 
     async createNewFolder() {
@@ -225,7 +168,7 @@ export class CharacterManagerUI {
         const parentId = this.currentPath[this.currentPath.length - 1].id;
         const now = new Date().toISOString();
         this.metadata.folders[newId] = { id: newId, name, parentId, createdAt: now, lastModified: now };
-        saveCharacterMetadata(this.metadata);
+        this.saveMetadata();
         this.render();
     }
 
@@ -261,8 +204,7 @@ export class CharacterManagerUI {
             favoriteBtn.className = 'menu_button nemo-favorite-btn';
             favoriteBtn.title = 'Toggle favorite';
 
-            const favorites = JSON.parse(localStorage.getItem(NEMO_FAVORITE_CHARACTERS_KEY) || '[]');
-            const isFavorite = favorites.includes(data.avatar);
+            const isFavorite = this.stars.has(data.avatar);
             favoriteBtn.innerHTML = `<i class="fa-solid fa-star ${isFavorite ? 'favorite-active' : ''}"></i>`;
 
             favoriteBtn.addEventListener('click', (e) => {
@@ -322,12 +264,17 @@ export class CharacterManagerUI {
     }
 
     handleGridClick(e) {
+        if (e.target.closest('.nemo-favorite-btn')) return;
         const item = e.target.closest('.grid-item');
         if (!item) return;
 
         const { type, id } = item.dataset;
 
-        if (e.shiftKey && this.lastSelectedItem) {
+        if (e.shiftKey || e.ctrlKey || e.metaKey || type === 'folder') {
+            this.selectedCharacter = null;
+            this.mainView.querySelector('.grid-item.selected')?.classList.remove('selected');
+        }
+        if (e.shiftKey && this.library.grid.anchor) {
             this.handleShiftClick(item);
         } else if (e.ctrlKey || e.metaKey) {
             this.toggleBulkSelection(id);
@@ -343,7 +290,7 @@ export class CharacterManagerUI {
             } else if (type === 'character') {
                 this.mainView.querySelectorAll('.grid-item.selected').forEach(el => el.classList.remove('selected'));
                 item.classList.add('selected');
-                this.selectedCharacter = this.allCharacters.find(c => c.avatar === id);
+                this.selectedCharacter = this.byAvatar.get(id);
                 this.lastSelectedItem = item;
             }
         }
@@ -352,6 +299,7 @@ export class CharacterManagerUI {
     }
 
     handleGridDoubleClick(e) {
+        if (e.target.closest('button')) return;
         const item = e.target.closest('.grid-item');
         if (!item || item.dataset.type !== 'character') return;
 
@@ -359,7 +307,7 @@ export class CharacterManagerUI {
         const id = item.dataset.id;
         this.mainView.querySelectorAll('.grid-item.selected').forEach(el => el.classList.remove('selected'));
         item.classList.add('selected');
-        this.selectedCharacter = this.allCharacters.find(c => c.avatar === id);
+        this.selectedCharacter = this.byAvatar.get(id);
         this.updateLoadButton();
 
         // Then load it
@@ -377,12 +325,13 @@ export class CharacterManagerUI {
         menu.className = 'nemo-context-menu';
         let itemsHTML = '';
 
-        if (type === 'folder') {
+        if (this.bulkSelection.has(id)) {
+            itemsHTML = `<li data-action="bulk_move"><i class="fa-solid fa-folder-plus"></i><span>Move ${this.bulkSelection.size} selected...</span></li>`;
+        } else if (type === 'folder') {
             itemsHTML = '<li data-action="rename_folder"><i class="fa-solid fa-i-cursor"></i><span>Rename</span></li><li data-action="delete_folder"><i class="fa-solid fa-trash-can"></i><span>Delete</span></li>';
         } else if (type === 'character') {
             // Check if character is favorited
-            const favorites = JSON.parse(localStorage.getItem(NEMO_FAVORITE_CHARACTERS_KEY) || '[]');
-            const isFavorite = favorites.includes(id);
+            const isFavorite = this.stars.has(id);
             const favoriteAction = isFavorite ? 'unfavorite' : 'favorite';
             const favoriteText = isFavorite ? 'Remove from Favorites' : 'Add to Favorites';
             const favoriteIcon = isFavorite ? 'fa-star-half-stroke' : 'fa-star';
@@ -434,7 +383,7 @@ export class CharacterManagerUI {
                 if (newName && newName.trim() && newName !== folder.name) {
                     folder.name = newName.trim();
                     updateMetadataTimestamp(this.metadata, id, 'folder');
-                    saveCharacterMetadata(this.metadata);
+                    this.saveMetadata();
                     this.render();
                 }
                 break;
@@ -444,17 +393,15 @@ export class CharacterManagerUI {
                 if (!folder) return;
                 const confirmed = await callGenericPopup(`Delete "${folder.name}"? Characters inside will become unassigned.`, POPUP_TYPE.CONFIRM);
                 if (confirmed) {
-                    Object.values(this.metadata.characters).forEach(char => {
-                        if (char.folderId === id) {
-                            delete char.folderId;
-                        }
-                    });
-                    delete this.metadata.folders[id];
-                    saveCharacterMetadata(this.metadata);
+                    removeFolder(this.metadata, id);
+                    this.saveMetadata();
                     this.render();
                 }
                 break;
             }
+            case 'bulk_move':
+                await this.moveItemToFolderDialog([...this.bulkSelection]);
+                break;
             case 'add_to_folder': {
                 this.moveItemToFolderDialog([id]);
                 break;
@@ -468,7 +415,7 @@ export class CharacterManagerUI {
 
     showSortMenu(e) {
         e.stopPropagation(); this.hideContextMenu();
-        const options = { 'name-asc': 'Name (A-Z)', 'name-desc': 'Name (Z-A)'};
+        const options = { 'name-asc': 'Name (A-Z)', 'name-desc': 'Name (Z-A)', 'date-desc': 'Recently modified', 'date-asc': 'Oldest changes' };
         const menu = document.createElement('ul'); menu.className = 'nemo-context-menu';
         menu.innerHTML = Object.entries(options).map(([key, value]) => `<li data-action="sort" data-value="${key}" class="${this.currentSort === key ? 'active' : ''}">${value}</li>`).join('');
         this.showMiniMenu(e.currentTarget, menu);
@@ -480,16 +427,8 @@ export class CharacterManagerUI {
     }
 
     showFilterMenu(e) {
-        e.stopPropagation(); this.hideContextMenu();
-        const options = { 'all': 'All Items', 'favorites': '⭐ Favorites', 'uncategorized': 'Uncategorized' };
-        const menu = document.createElement('ul'); menu.className = 'nemo-context-menu';
-        menu.innerHTML = Object.entries(options).map(([key, value]) => `<li data-action="filter" data-value="${key}" class="${this.currentFilter === key ? 'active' : ''}">${value}</li>`).join('');
-        this.showMiniMenu(e.currentTarget, menu);
-        menu.addEventListener('click', (me) => {
-            const li = me.target.closest('li[data-action="filter"]');
-            if (li) { this.currentFilter = li.dataset.value; this.render(); }
-            this.hideContextMenu();
-        });
+        e.stopPropagation();
+        this.library.filters().catch(error => toastr.error(error.message));
     }
 
     showMiniMenu(anchor, menu) {
@@ -526,16 +465,7 @@ export class CharacterManagerUI {
     }
 
     handleShiftClick(clickedItem) {
-        const allVisibleItems = Array.from(this.mainView.querySelectorAll('.grid-item'));
-        const startIndex = allVisibleItems.indexOf(this.lastSelectedItem);
-        const endIndex = allVisibleItems.indexOf(clickedItem);
-        if (startIndex === -1 || endIndex === -1) return;
-
-        const [start, end] = [startIndex, endIndex].sort((a, b) => a - b);
-        for (let i = start; i <= end; i++) {
-            this.bulkSelection.add(allVisibleItems[i].dataset.id);
-        }
-        this.updateBulkSelectionVisuals();
+        this.library.grid.range(clickedItem);
     }
 
     updateBulkSelectionVisuals() {
@@ -592,60 +522,41 @@ export class CharacterManagerUI {
         this.lastDropTarget = null;
     }
 
-    async moveItemToFolder(itemId, folderId) {
-        const itemType = this.metadata.folders[itemId] ? 'folder' : 'character';
-        if (itemType === 'folder') {
-            this.metadata.folders[itemId].parentId = folderId;
-        } else {
-            this.metadata.characters[itemId] = this.metadata.characters[itemId] || {};
-            this.metadata.characters[itemId].folderId = folderId;
+    moveItemToFolder(itemId, folderId) {
+        const ids = this.bulkSelection.has(itemId) ? [...this.bulkSelection] : [itemId];
+        this.moveSelection(ids, folderId);
+    }
+
+    moveSelection(ids, destination) {
+        if (!moveItems(this.metadata, ids, destination, this.byAvatar)) {
+            toastr.warning('Invalid folder move. No items were moved.');
+            return;
         }
-        updateMetadataTimestamp(this.metadata, itemId, itemType);
-        saveCharacterMetadata(this.metadata);
+        this.bulkSelection.clear();
+        this.saveMetadata();
         this.render();
     }
 
-    async moveItemToFolderDialog(itemIds) {
-        const folderNames = Object.values(this.metadata.folders).map(f => f.name).join(', ');
-        if (!folderNames) {
-            toastr.info("No folders created yet. Create a folder first.");
-            return;
-        }
-        const targetName = await callGenericPopup(`Enter folder name to move to:\n(${folderNames})`, POPUP_TYPE.INPUT);
-        const targetFolder = Object.values(this.metadata.folders).find(f => f.name.toLowerCase() === targetName?.toLowerCase());
-        if (targetFolder) {
-            itemIds.forEach(id => {
-                this.moveItemToFolder(id, targetFolder.id);
-            });
-            this.bulkSelection.clear();
-            this.updateBulkSelectionVisuals();
-        } else if (targetName) {
-            toastr.error(`Folder "${targetName}" not found.`);
-        }
+    moveItemToFolderDialog(ids) {
+        return this.library.move(ids);
     }
 
     toggleCharacterFavorite(avatar) {
-        const favorites = JSON.parse(localStorage.getItem(NEMO_FAVORITE_CHARACTERS_KEY) || '[]');
-        const index = favorites.indexOf(avatar);
-
-        if (index === -1) {
-            favorites.push(avatar);
-        } else {
-            favorites.splice(index, 1);
-        }
-
-        localStorage.setItem(NEMO_FAVORITE_CHARACTERS_KEY, JSON.stringify(favorites));
-
-        // Re-render to update the star icons and favorites sidebar
-        this.render();
-        this.renderFavoritesSidebar();
+        const active = storage.toggleFavoriteCharacter(avatar);
+        if (active) this.stars.add(avatar);
+        else this.stars.delete(avatar);
+        updateStar(this, avatar, active);
     }
 
     renderFavoritesSidebar() {
         const favoritesList = this.element.querySelector('#char-favorites-list');
         if (!favoritesList) return;
-
-        const favorites = JSON.parse(localStorage.getItem(NEMO_FAVORITE_CHARACTERS_KEY) || '[]');
+        const favorites = [...this.stars].filter(id => this.byAvatar.has(id)).slice(0, 12);
+        // Filtering and sorting the grid do not change the favorites sidebar.
+        if (this.sidebarSource === this.allCharacters && this.sidebarIds?.length === favorites.length
+            && favorites.every((id, i) => this.sidebarIds[i] === id)) return;
+        this.sidebarIds = favorites;
+        this.sidebarSource = this.allCharacters;
         favoritesList.innerHTML = '';
 
         if (favorites.length === 0) {
@@ -654,7 +565,7 @@ export class CharacterManagerUI {
         }
 
         favorites.forEach(avatar => {
-            const character = this.allCharacters.find(c => c.avatar === avatar);
+            const character = this.byAvatar.get(avatar);
             if (character) {
                 const favoriteItem = document.createElement('div');
                 favoriteItem.className = 'navigator-favorite-item';
@@ -674,9 +585,11 @@ export class CharacterManagerUI {
                 favoriteName.textContent = character.name;
                 favoriteName.title = character.name;
                 favoriteItem.addEventListener('click', () => {
-                    // Select this character
+                    this.bulkSelection.clear();
+                    this.updateBulkSelectionVisuals();
+                    this.mainView.querySelector('.grid-item.selected')?.classList.remove('selected');
                     this.selectedCharacter = character;
-                    this.render();
+                    this.updateLoadButton();
                 });
 
                 favoriteItem.addEventListener('dblclick', () => {

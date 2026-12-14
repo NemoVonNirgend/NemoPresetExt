@@ -136,7 +136,7 @@ export function initializeColdPrompts() {
         };
         NemoPresetManager.extractPromptData = extractWrapper;
     }
-    api = Object.freeze({ stage: '3/5', getMacroEngineStatus: macroSetup.getStatus, isGhostPreset: owner.isGhostPreset, saveToggles: owner.saveToggles, getStats: owner.getStats, getLastFailure: owner.getLastFailure, readBody: owner.readBody, ready: owner.ready, withBody: owner.withBody });
+    api = Object.freeze({ stage: '3/5', getMacroEngineStatus: macroSetup.getStatus, isGhostPreset: owner.isGhostPreset, isCold, saveToggles: owner.saveToggles, readSwitches: (data, name) => owner.restoreToggles(data, name, true, promptManager?.serviceSettings), getStats: owner.getStats, getLastFailure: owner.getLastFailure, readBody: owner.readBody, readBodies: owner.readBodies, ready: owner.ready, withBody: owner.withBody });
     globalThis.NemoColdPrompts = api;
     recipePreflight = globalThis.nemoRecipeRuntimePreflight;
     const previous = recipePreflight;

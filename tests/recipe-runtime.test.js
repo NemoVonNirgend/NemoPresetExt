@@ -277,3 +277,44 @@ test('entrypoint attaches import protection before UI/cache initialization', asy
     const manifest = JSON.parse(await readFile(new URL('../manifest.json', import.meta.url), 'utf8'));
     assert.equal(manifest.generate_interceptor, 'nemoRecipeRuntimePreflight');
 });
+
+test('a late recipe failure cannot block another generation, including a return to the same preset', async () => {
+    const setup = harness();
+    const preset = await optimized(setup);
+    setup.runtime.dispose();
+    for (const replacement of [fixture(), preset]) {
+        const h = harness(preset);
+        const gate = Promise.withResolvers();
+        h.store.manifest = () => gate.promise;
+        await h.events.emit(types.GENERATION_STARTED, 'normal');
+        const old = h.events.emit(types.GENERATION_AFTER_COMMANDS, 'normal', {}, false);
+        h.manager.serviceSettings = replacement;
+        await h.events.emit(types.GENERATION_STARTED, 'normal');
+        gate.reject(new Error('previous manifest unavailable'));
+        await old;
+        const request = { chat: ['new prompt'] };
+        await h.events.emit(types.CHAT_COMPLETION_PROMPT_READY, request);
+        await h.events.emit(types.CHAT_COMPLETION_SETTINGS_READY, request);
+        assert.equal(JSON.stringify(request), '{"chat":["new prompt"]}');
+        assert.equal(h.counts().stopped, 0);
+        assert.deepEqual(h.events.errors, []);
+        h.runtime.dispose();
+    }
+});
+
+test('current live recipe errors still block serialization, preview failures do not', async () => {
+    const setup = harness();
+    const preset = await optimized(setup);
+    setup.runtime.dispose();
+    const h = harness(preset);
+    h.store.manifest = async () => { throw Error('manifest unavailable'); };
+    for (const dryRun of [true, false]) {
+        await h.events.emit(types.GENERATION_STARTED, 'normal', {}, dryRun);
+        await h.events.emit(types.GENERATION_AFTER_COMMANDS, 'normal', {}, dryRun);
+        const request = { messages: [] };
+        await h.events.emit(types.CHAT_COMPLETION_SETTINGS_READY, request);
+        if (dryRun) assert.doesNotThrow(() => JSON.stringify(request));
+        else assert.throws(() => JSON.stringify(request), /manifest unavailable/);
+    }
+    h.runtime.dispose();
+});

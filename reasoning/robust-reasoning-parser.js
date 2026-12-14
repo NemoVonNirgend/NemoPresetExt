@@ -15,6 +15,12 @@
  * - Generic CoT formats
  */
 
+// Default Unicode lowercasing expands U+0130 to two code units. Keep
+// scanner offsets aligned with the original text, including custom tags.
+export function scannerText(text) {
+    return text.includes('İ') ? text.split('İ').map(part => part.toLowerCase()).join('İ') : text.toLowerCase();
+}
+
 export class RobustReasoningParser {
     constructor(config = {}) {
         this.config = {
@@ -473,12 +479,12 @@ export class RobustReasoningParser {
     strategyVariedClosingTags(text) {
         // Look for any opening tag (from all variants)
         const allPrefixes = [this.config.prefix, ...this.config.alternativePrefixes];
-        const lowerText = text.toLowerCase();
+        const lowerText = scannerText(text);
         let prefixMatch = null;
         let prefixIndex = -1;
 
         for (const prefix of allPrefixes) {
-            const idx = lowerText.indexOf(prefix.toLowerCase());
+            const idx = lowerText.indexOf(scannerText(prefix));
             if (idx !== -1 && (prefixIndex === -1 || idx < prefixIndex || (idx === prefixIndex && prefix.length > (prefixMatch?.length ?? 0)))) {
                 prefixIndex = idx;
                 prefixMatch = prefix;
@@ -505,7 +511,7 @@ export class RobustReasoningParser {
         let closestSuffix = null;
 
         for (const suffix of allSuffixes) {
-            const idx = lowerText.indexOf(suffix.toLowerCase(), prefixIndex + prefixMatch.length);
+            const idx = lowerText.indexOf(scannerText(suffix), prefixIndex + prefixMatch.length);
             if (idx !== -1 && (closestSuffixIndex === -1 || idx < closestSuffixIndex || (idx === closestSuffixIndex && suffix.length > (closestSuffix?.length ?? 0)))) {
                 closestSuffixIndex = idx;
                 closestSuffix = suffix;
@@ -631,15 +637,15 @@ export class RobustReasoningParser {
     strategyPartialSuffix(text) {
         const { prefix, suffix } = this.config;
 
-        const lowerText = text.toLowerCase();
-        const prefixIndex = lowerText.indexOf(prefix.toLowerCase());
+        const lowerText = scannerText(text);
+        const prefixIndex = lowerText.indexOf(scannerText(prefix));
         if (prefixIndex === -1) return null;
 
         // Look for partial suffix (e.g., "</thin" instead of "</think>")
         const partialSuffixes = this.generatePartialSuffixes(suffix);
 
         for (const partial of partialSuffixes) {
-            const partialIndex = lowerText.indexOf(partial.toLowerCase(), prefixIndex + prefix.length);
+            const partialIndex = lowerText.indexOf(scannerText(partial), prefixIndex + prefix.length);
             if (partialIndex !== -1) {
                 const reasoning = text.substring(
                     prefixIndex + prefix.length,

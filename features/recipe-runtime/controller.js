@@ -8,6 +8,8 @@ export function createRecipeRuntime({ events, types, getManager, getContext, sto
     let manager = null;
     let manifestCache = null;
     let fault = null;
+    let generation = 0;
+    let preview = 0;
     let generationType = 'normal';
     const listeners = [];
     const originals = new Map();
@@ -23,9 +25,16 @@ export function createRecipeRuntime({ events, types, getManager, getContext, sto
         const id = pm?.activeCharacter?.id ?? 100001;
         return preset.prompt_order.find(p => String(p.character_id) === String(id))?.order ?? preset.prompt_order[0]?.order;
     };
-    const activeFault = () => fault && fault.identity === identity(active());
+    function owner(dryRun = false) {
+        const preset = active(), prompts = preset?.prompts, id = identity(preset);
+        const epoch = generation, count = preview;
+        return () => !disposed && generation === epoch && (!dryRun || preview === count)
+            && preset === active() && prompts === active()?.prompts && id === identity(active());
+    }
+    const activeFault = () => fault && fault.current();
     const fail = (error, preset = active()) => {
-        fault = { identity: identity(preset), error };
+        if (preset !== active()) { notify(error.message, 'error'); return; }
+        fault = { current: owner(), error };
         if (getManager()) getManager().error = error.message;
         notify(error.message, 'error');
         return error;
@@ -81,9 +90,10 @@ export function createRecipeRuntime({ events, types, getManager, getContext, sto
         if (typeof next.preparePrompt !== 'function' || typeof next.tryGenerate !== 'function') throw new Error('Unsupported ST PromptManager; Nemo recipe acceleration was not attached.');
         manager = next;
         wrap('tryGenerate', original => async function (...args) {
+            const current = owner(true);
             try { await ready(this.serviceSettings, 'normal'); }
-            catch (error) { fail(error); return; }
-            return original.apply(this, args);
+            catch (error) { if (current()) notify(error.message, 'error'); return; }
+            if (current()) return original.apply(this, args);
         });
         wrap('preparePrompt', original => function (prompt, ...args) {
             if (!runtimeOf(this.serviceSettings) || prompt.identifier !== RESOLVER_ID) return original.call(this, prompt, ...args);
@@ -174,14 +184,30 @@ export function createRecipeRuntime({ events, types, getManager, getContext, sto
     on(types.OAI_PRESET_EXPORT_READY, exportReady);
     on(types.APP_READY, attach);
     on(types.OAI_PRESET_CHANGED_BEFORE, async ({ preset }) => {
+        generation++;
         attach();
         fault = null;
-        try { await ready(preset, 'normal'); } catch (error) { fail(error, preset); }
+        const epoch = generation;
+        try { await ready(preset, 'normal'); }
+        catch (error) { if (!disposed && generation === epoch) fail(error, preset); }
     });
-    on(types.GENERATION_STARTED, type => { generationType = String(type || 'normal'); fault = null; attach(); });
+    on(types.GENERATION_STARTED, (type, _options, dryRun) => {
+        if (dryRun) preview++;
+        else {
+            generation++;
+            generationType = String(type || 'normal');
+            fault = null;
+        }
+        attach();
+    });
     on(types.GENERATION_AFTER_COMMANDS, async (type, _options, dryRun) => {
+        const current = owner(dryRun);
         try { await ready(active(), String(type || 'normal')); }
-        catch (error) { fail(error); if (!dryRun) stop(); }
+        catch (error) {
+            if (!current()) return;
+            if (dryRun) notify(error.message, 'error');
+            else { fail(error); stop(); }
+        }
     });
     on(types.CHAT_COMPLETION_PROMPT_READY, data => {
         if (activeFault()) { data.chat = []; stop(); }
@@ -194,8 +220,9 @@ export function createRecipeRuntime({ events, types, getManager, getContext, sto
     return {
         ready, importReady, exportReady, attach,
         async preflight(_chat, _size, abort, type) {
+            const current = owner();
             try { await ready(active(), String(type || 'normal')); }
-            catch (error) { fail(error); abort(true); }
+            catch (error) { if (current()) { fail(error); abort(true); } }
         },
         getStats: () => ({ ...stats, compatibility, cachedRecipes: selectedCache.size, cachedCharacters: [...selectedCache.values()].reduce((n, s) => n + s.length, 0) }),
         dispose() {

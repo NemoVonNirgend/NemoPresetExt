@@ -52,7 +52,12 @@ export function installStateSnapshots({ manager, getManager, getApi, storage,
     wrap('takeSnapshot', async function (currentApi) {
         try {
             const ids = enabledIds(), owner = getManager()?.serviceSettings?.prompts;
-            const saved = await storage.saveSnapshot(currentApi, ids);
+            const pm = getManager();
+            const saved = await storage.saveSnapshot(currentApi, ids, {
+                preset: pm.serviceSettings.preset_settings_openai,
+                profile: pm.activeCharacter.id,
+                identifiers: pm.getPromptOrderForCharacter(pm.activeCharacter).map(entry => entry.identifier),
+            });
             if (saved === false) throw new Error('Snapshot storage refused the write.');
             stats.captures++;
             if (disposed || api() !== currentApi || getManager()?.serviceSettings?.prompts !== owner) return;

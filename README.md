@@ -2,7 +2,7 @@
 
 NemoPresetExt is the complete Nemo prompt workstation for SillyTavern. It combines prompt organization, preset and character navigation, reasoning capture, prompt directives, custom dividers, NemoEngine installation, and Nemo Hub in one extension.
 
-**Version:** 6.0.29-beta.9
+**Version:** 6.0.29-beta.13
 
 **Homepage:** https://github.com/NemoVonNirgend/NemoPresetExt
 
@@ -21,6 +21,42 @@ NemoStart is enabled by default. Toggle it in **Extensions → NemoPresetExt →
 ### Scroll to load older messages
 
 In **Extensions → NemoPresetExt → Chat history**, enable **Load older messages as you scroll up**. SillyTavern opens the chat with the number of rows set in **# Messages to Load** and renders older messages in batches as you reach the top. **Show more messages** stays available. The setting is off by default and applies immediately. A **# Messages to Load** value of 0 displays the entire chat as usual.
+
+### 6.0.29 beta.13 · Character and preset libraries
+
+**Find and organize.** Use the folder tree to browse, or check **Everywhere** to search across folders and see each result's path. Choose **New collection**, set filters and enter a name to save a search that updates as the library changes. **Pinned**, **Favorites** and **Recently used** are separate views. Choose **Compact**, **Standard**, **Showcase** or list view. Both libraries render a window of rows as you scroll.
+
+**Move and undo.** Select a card, or use Ctrl/Cmd-click and Shift-click to select several. Choose **Move**, pick a destination and confirm. The undo arrow reverses up to 20 organization changes while that browser stays open. It covers moves, folder edits, pins and collections. It cannot undo a preset overwrite or a profile change.
+
+**Keyboard and mobile.** Press Down in search to focus the results. Use the arrows to browse, Space to preview a card, Enter to load or open a folder and Backspace to go up. The folder and book buttons toggle navigation and details. On narrow screens these panels open one at a time.
+
+**Character details.** Select a character to inspect its portrait, tags, text, greetings, lorebook, recent activity and estimated token breakdown. Filter by creator, included and excluded tags, token range, greetings, embedded book, chat activity or dates. For example, save **Never chatted** with **Imported in last N days** set to 7. When SillyTavern supplies partial cards, detailed filters can fetch the matching cards on demand. Modification dates depend on available metadata and changes observed by the extension.
+
+**Character profiles are opt-in.** In the preview, open **Character profile**. Choose a connection, preset, persona, extra global lorebooks or a NemoLore story profile. **Capture current switches** pairs the active Chat Completion preset with its prompt switches. Check **Offer this profile on load** and save. Loading through this library lets you review the changes and choose **Load and apply** or **Load character only**. Settings can persist across chats. NemoLore resets custom overrides when its story profile changes. If a step fails, earlier changes may remain active.
+
+**Preset details and comparison.** Select a preset to view available provider, model, sampling settings, prompt counts, sections, embedded regex and NemoEngine information. Save searchable personal notes in the preview. Use **Compare with** or select two presets and choose **Compare** to inspect setting differences and individual prompt edits, moves and switches. Token figures in both libraries estimate one token per four characters before macro expansion.
+
+**Preset history.** In **History**, save a named restore point with an optional note, compare it with the current saved preset, or restore a version or a single prompt. Restoring saves and selects the preset after confirmation and a successful backup. A single prompt keeps its current order and switches. A missing prompt returns disabled. Save editor work first, since restore points capture saved presets and restoring can discard unsaved edits.
+
+History lives in this browser's IndexedDB, separated by SillyTavern account, API and preset name. Clearing site data removes it. Identical prompt blocks share storage. Externally stored prompts still need their original SillyTavern files. Keep separate exports for portable backups. With the preset navigator enabled, the extension watches standard JSON POST requests to `/api/presets/save` for Chat Completion, Text Completion, NovelAI and KoboldAI. Other save routes bypass automatic history. A local backup failure warns you and lets the native save proceed.
+
+### 6.0.29 beta.12 · Character and preset browsers
+
+Preset imports use the matching SillyTavern control. Loading checks the current dropdown before switching. Existing preset folders and favorites seed separate libraries for each API. Reset organization keeps presets and images, removes selected folders and returns their direct items to Home.
+
+Both browsers repair broken folder links, reject circular moves and clear hidden selections. Character favorites use extension settings, including stars saved locally after migration. The folder picker and scrolling behavior in beta.13 supersede the earlier text-based move dialog and batch loading.
+
+### 6.0.29 beta.11 · Directive and reasoning fixes
+
+Bulk activation indexes directive relationships once per batch. Snapshots preserve automatic dependencies, and ordinary prompts outside the active order no longer satisfy requirements. Message triggers use the latest reached threshold, with disable winning a tie. They recheck after preset, profile or rule changes and roll back failed saves. Rules that need confirmation must be resolved manually.
+
+Reasoning capture preserves Unicode reply boundaries and inline code examples. If local switch storage fails during export, Nemo checks the matching live profile and stops the export if it cannot verify the flags.
+
+### 6.0.29 beta.10 · Prompt state and storage fixes
+
+New snapshots record the source preset, profile and prompt IDs. Restoring a snapshot in a different preset or profile stops with a warning. Prompts added after capture keep their state. When an older snapshot has missing IDs, Nemo enables matching rows and leaves unrelated rows alone. An intentionally empty snapshot still disables toggleable prompts.
+
+Bulk changes share a single redraw and save. Failed saves roll back pending toggles. Automatic dependencies are checked through the full chain before enabling a prompt. A stale recipe read cannot block a newer generation. Prompt-text search now reads shared storage packs once per indexing pass and handles edits reversed during indexing.
 
 ### 6.0.29 beta.9 · Optional integration checks
 

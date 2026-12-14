@@ -1,4 +1,4 @@
-import { RobustReasoningParser } from './robust-reasoning-parser.js';
+import { RobustReasoningParser, scannerText } from './robust-reasoning-parser.js';
 
 const EXPLICIT_STRATEGIES = new Set([
     'native',
@@ -55,11 +55,11 @@ function normalizeDelimiters(delimiters) {
 function findStartingDelimiter(text, delimiters = KNOWN_REASONING_DELIMITERS) {
     if (typeof text !== 'string') return null;
     const leadingLength = text.match(/^\s*/)?.[0].length ?? 0;
-    const lowerText = text.toLowerCase();
+    const lowerText = scannerText(text);
     let found = null;
 
     for (const delimiter of normalizeDelimiters(delimiters)) {
-        if (!lowerText.startsWith(delimiter.prefix.toLowerCase(), leadingLength)) continue;
+        if (!lowerText.startsWith(scannerText(delimiter.prefix), leadingLength)) continue;
         if (!found || delimiter.prefix.length > found.prefix.length) {
             found = { ...delimiter, startIndex: leadingLength };
         }
@@ -69,7 +69,7 @@ function findStartingDelimiter(text, delimiters = KNOWN_REASONING_DELIMITERS) {
 
 function hasClosingDelimiter(text, delimiter) {
     const searchStart = delimiter.startIndex + delimiter.prefix.length;
-    return text.toLowerCase().indexOf(delimiter.suffix.toLowerCase(), searchStart) !== -1;
+    return scannerText(text).indexOf(scannerText(delimiter.suffix), searchStart) !== -1;
 }
 
 function looksLikeNarrativeStart(content) {
@@ -110,10 +110,35 @@ function isInsideRange(index, ranges) {
     return ranges.some(range => index >= range.start && index < range.end);
 }
 
+function escapedAt(text, index) {
+    let start = index;
+    while (start && text[start - 1] === '\\') start--;
+    return (index - start) % 2 === 1;
+}
+
+function codeRanges(text) {
+    const fences = getFencedCodeRanges(text);
+    const ranges = [...fences];
+    let opening;
+    for (const match of text.matchAll(/`+/g)) {
+        if (isInsideRange(match.index, fences)) {
+            opening = null;
+        } else if (!opening && !escapedAt(text, match.index)) {
+            opening = match;
+        } else if (opening && opening[0].length === match[0].length) {
+            ranges.push({ start: opening.index, end: match.index + match[0].length });
+            opening = null;
+        }
+    }
+    // An unfinished example may still be streaming.
+    if (opening) ranges.push({ start: opening.index, end: text.length });
+    return ranges;
+}
+
 function findOutsideRanges(lowerText, needle, startIndex, ranges) {
-    let index = lowerText.indexOf(needle.toLowerCase(), startIndex);
-    while (index !== -1 && isInsideRange(index, ranges)) {
-        index = lowerText.indexOf(needle.toLowerCase(), index + needle.length);
+    let index = lowerText.indexOf(scannerText(needle), startIndex);
+    while (index !== -1 && (isInsideRange(index, ranges) || escapedAt(lowerText, index))) {
+        index = lowerText.indexOf(scannerText(needle), index + needle.length);
     }
     return index;
 }
@@ -121,8 +146,8 @@ function findOutsideRanges(lowerText, needle, startIndex, ranges) {
 function extractEnclosedReasoningBlocks(text, delimiters = KNOWN_REASONING_DELIMITERS) {
     const source = String(text ?? '');
     const candidates = normalizeDelimiters(delimiters);
-    const lowerText = source.toLowerCase();
-    const fencedRanges = getFencedCodeRanges(source);
+    const lowerText = scannerText(source);
+    const fencedRanges = codeRanges(source);
     const blocks = [];
     let cursor = 0;
 
@@ -345,8 +370,8 @@ export class NemoNetReasoningParser extends RobustReasoningParser {
         const delimiters = this.getDelimiterCandidates();
         const startingDelimiter = findStartingDelimiter(input, delimiters);
         const hasTaglessHint = TAGLESS_HINT_PATTERNS.some(pattern => pattern.test(input));
-        const lowerInput = input.toLowerCase();
-        const hasEmbeddedDelimiter = delimiters.some(({ prefix }) => lowerInput.includes(prefix.toLowerCase()));
+        const lowerInput = scannerText(input);
+        const hasEmbeddedDelimiter = delimiters.some(({ prefix }) => lowerInput.includes(scannerText(prefix)));
 
         // Tags embedded in prose or fenced examples are content, not private reasoning.
         if (hasEmbeddedDelimiter && !startingDelimiter && !hasTaglessHint) {
@@ -387,7 +412,7 @@ export class NemoNetReasoningParser extends RobustReasoningParser {
      * transition marker. Ordinary sentence boundaries are intentionally ignored.
      */
     strategyMissingSuffix(text) {
-        const prefixIndex = text.toLowerCase().indexOf(this.config.prefix.toLowerCase());
+        const prefixIndex = scannerText(text).indexOf(scannerText(this.config.prefix));
         if (prefixIndex === -1) return null;
 
         const contentStart = prefixIndex + this.config.prefix.length;
@@ -427,13 +452,13 @@ export class NemoNetReasoningParser extends RobustReasoningParser {
      * explicit narration boundary; marker density alone is never enough.
      */
     strategyContentMarkers(text) {
-        const lowerText = text.toLowerCase();
+        const lowerText = scannerText(text);
         let markerCount = 0;
         let storySectionCount = 0;
         let firstMarkerIndex = -1;
 
         for (const marker of this.config.reasoningMarkers) {
-            const lowerMarker = marker.toLowerCase();
+            const lowerMarker = scannerText(marker);
             const index = lowerText.indexOf(lowerMarker);
             if (index === -1) continue;
             markerCount++;
@@ -445,7 +470,7 @@ export class NemoNetReasoningParser extends RobustReasoningParser {
 
         let boundary = null;
         for (const marker of this.config.narrationMarkers) {
-            const index = lowerText.indexOf(marker.toLowerCase(), firstMarkerIndex);
+            const index = lowerText.indexOf(scannerText(marker), firstMarkerIndex);
             if (index !== -1 && (!boundary || index < boundary.index)) {
                 boundary = { index, length: marker.length };
             }

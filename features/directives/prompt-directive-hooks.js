@@ -117,7 +117,18 @@ function handlePromptToggleClick(event) {
     // Mark this prompt as being validated
     validatingPrompts.add(identifier);
 
-    // Validate the activation and toggle if allowed
+    // Share the same atomic dependency resolution as tray and snapshot toggles.
+    const actions = globalThis.NemoPromptRendering;
+    if (actions?.applyChanges) {
+        event.stopImmediatePropagation();
+        void actions.applyChanges([{ identifier, enabled: true }])
+            .catch(error => {
+                logger.error('Could not enable prompt:', error);
+                globalThis.toastr?.error?.(error.message, 'Nemo prompt switch');
+            })
+            .finally(() => validatingPrompts.delete(identifier));
+        return;
+    }
     validateAndToggle(identifier);
 }
 
@@ -309,8 +320,13 @@ function performToggle(identifier, enable) {
     }
 }
 
-// Track last processed message count to avoid repeated triggers
-let lastProcessedMessageCount = -1;
+let lastCheck;
+let checkQueue = Promise.resolve();
+let revision = 0;
+function invalidateTriggers() {
+    revision++;
+    lastCheck = null;
+}
 let messageTriggerHooksInitialized = false;
 
 function scheduleMessageTriggerCheck(delay) {
@@ -326,12 +342,12 @@ function handleMessageReceived() {
 }
 
 function handleChatChanged() {
-    lastProcessedMessageCount = -1;
+    invalidateTriggers();
     scheduleMessageTriggerCheck(200);
 }
 
 function handleGenerationStarted() {
-    checkMessageTriggers();
+    return checkMessageTriggers();
 }
 
 /**
@@ -353,6 +369,7 @@ export function initMessageTriggerHooks() {
 
     // Also check on chat changed (new chat loaded)
     eventSource.on(event_types.CHAT_CHANGED, handleChatChanged);
+    if (event_types.OAI_PRESET_CHANGED_AFTER) eventSource.on(event_types.OAI_PRESET_CHANGED_AFTER, handleChatChanged);
 
     // Check on generation started (for pre-generation triggers)
     eventSource.on(event_types.GENERATION_STARTED, handleGenerationStarted);
@@ -366,67 +383,59 @@ export function cleanupMessageTriggerHooks() {
     eventSource.removeListener(event_types.MESSAGE_SENT, handleMessageSent);
     eventSource.removeListener(event_types.MESSAGE_RECEIVED, handleMessageReceived);
     eventSource.removeListener(event_types.CHAT_CHANGED, handleChatChanged);
+    if (event_types.OAI_PRESET_CHANGED_AFTER) eventSource.removeListener(event_types.OAI_PRESET_CHANGED_AFTER, handleChatChanged);
     eventSource.removeListener(event_types.GENERATION_STARTED, handleGenerationStarted);
     clearTrackedTimeouts(messageTriggerTimeouts);
-    lastProcessedMessageCount = -1;
+    invalidateTriggers();
     messageTriggerHooksInitialized = false;
 }
 
 /**
  * Check and apply message-based triggers
  */
-export async function checkMessageTriggers() {
-    try {
-        const messageCount = getCurrentMessageCount();
+export function checkMessageTriggers() {
+    const token = revision;
+    checkQueue = checkQueue.then(() => {
+        if (token === revision) return runMessageTriggers(token);
+    }).catch(error => logger.error('Error checking message triggers:', error));
+    return checkQueue;
+}
 
-        // Skip if we've already processed this message count
-        if (messageCount === lastProcessedMessageCount) {
-            return;
-        }
+async function runMessageTriggers(token) {
+    const count = getCurrentMessageCount();
+    const preset = promptManager?.serviceSettings;
+    const profile = promptManager?.activeCharacter?.id;
+    const name = preset?.preset_settings_openai;
+    const rows = getAllPromptsWithState();
+    if (!rows.length) return;
+    // Preserve manual overrides at the same count, but reevaluate edited rules.
+    if (lastCheck?.count === count && lastCheck.preset === preset && lastCheck.profile === profile
+        && lastCheck.name === name && lastCheck.rows.length === rows.length && rows.every((row, i) => {
+            const old = lastCheck.rows[i];
+            return row.identifier === old.identifier && row.name === old.name
+                && row.ordered === old.ordered && row.content === old.content;
+        })) return;
 
-        const allPrompts = getAllPromptsWithState();
-        if (!allPrompts.length) {
-            return;
-        }
-
-        const triggerResult = evaluateMessageTriggers(messageCount, allPrompts);
-
-        // Check if any changes need to be made
-        if (triggerResult.toEnable.length === 0 && triggerResult.toDisable.length === 0) {
-            lastProcessedMessageCount = messageCount;
-            return;
-        }
-
-        logger.info(`Message triggers at count ${messageCount}:`, triggerResult.triggered);
-
-        // Apply enables
-        for (const identifier of triggerResult.toEnable) {
-            performToggle(identifier, true);
-            logger.info(`Auto-enabled prompt via message trigger: ${identifier}`);
-        }
-
-        // Apply disables
-        for (const identifier of triggerResult.toDisable) {
-            performToggle(identifier, false);
-            logger.info(`Auto-disabled prompt via message trigger: ${identifier}`);
-        }
-
-        // Show notification toast if changes were made
-        if (triggerResult.triggered.length > 0) {
-            showMessageTriggerToast(triggerResult.triggered, messageCount);
-        }
-
-        lastProcessedMessageCount = messageCount;
-
-    } catch (error) {
-        logger.error('Error checking message triggers:', error);
+    lastCheck = null;
+    const result = evaluateMessageTriggers(count, rows.filter(row => row.ordered !== false));
+    const changes = [
+        ...result.toDisable.map(identifier => ({ identifier, enabled: false })),
+        ...result.toEnable.map(identifier => ({ identifier, enabled: true })),
+    ];
+    if (changes.length) {
+        const actions = globalThis.NemoPromptRendering;
+        if (!actions?.applyChanges) throw new Error('Prompt actions are unavailable.');
+        const saved = await actions.applyChanges(changes, { interactive: false });
+        if (token !== revision || saved.locked || saved.cancelled) return;
+        if (saved.changed) showMessageTriggerToast(result.triggered, count);
     }
+    lastCheck = { count, preset, profile, name, rows };
 }
 
 /**
  * Manually trigger a check (for UI buttons or testing)
  */
 export function forceCheckMessageTriggers() {
-    lastProcessedMessageCount = -1;
+    invalidateTriggers();
     return checkMessageTriggers();
 }

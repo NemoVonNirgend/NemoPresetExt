@@ -61,20 +61,35 @@ export function createColdPromptRuntime({
         return journal && !journalUnavailable && user && catalog(preset) && name
             ? [user, name, catalog(preset), String(profile)] : null;
     }
-    async function restoreToggles(preset, name = preset?.preset_settings_openai) {
+    function liveExportFlags(owner, preset, name, profile) {
+        const matches = owner?.prompt_order?.filter(p => String(p.character_id) === String(profile.character_id));
+        const order = matches?.length === 1 && matches[0].order;
+        const flags = new Map((order || []).map(e => [e.identifier, e.enabled]));
+        if (!owner || active() !== owner || catalog(owner) !== catalog(preset)
+            || !name || owner.preset_settings_openai !== name
+            || (preset.preset_settings_openai && preset.preset_settings_openai !== name)
+            || !order || order.length !== flags.size || flags.size !== profile.order.length
+            || new Set(profile.order.map(e => e.identifier)).size !== flags.size
+            || profile.order.some(e => typeof flags.get(e.identifier) !== 'boolean')) {
+            throw new Error('Cannot verify local prompt switches for export. Reload the matching preset and try again.');
+        }
+        return flags;
+    }
+    async function restoreToggles(preset, name = preset?.preset_settings_openai, exporting = false, owner = null) {
         if (!catalog(preset)) return false;
         let changed = false;
         for (const profile of preset.prompt_order || []) {
             const key = scope(preset, name, profile.character_id);
-            if (!key) continue;
+            if (!key && !(exporting && journalUnavailable)) continue;
             const before = new Map(profile.order.map(e => [e.identifier, e.enabled]));
             let flags;
-            try { flags = await journal.access(key); }
+            try { if (key) flags = await journal.access(key); }
             catch (error) {
                 journalUnavailable = true;
                 notify(`Local prompt switches could not be read. Using ST’s current flags and native saves in this session. ${error.message}`, 'warning');
-                return changed;
+                if (!exporting) return changed;
             }
+            if (!key || journalUnavailable) flags = liveExportFlags(owner, preset, name, profile);
             const previous = lastFlags.get(profile.order);
             for (const entry of profile.order) {
                 const id = entry.identifier;
@@ -316,7 +331,7 @@ export function createColdPromptRuntime({
             const id = catalog(data) || (catalog(live) && ghostCandidate(data) && catalog(live));
             if (id) {
                 const view = { ...data, extensions: { ...data.extensions, [catalogKey]: id } };
-                await restoreToggles(view, live?.preset_settings_openai || data.preset_settings_openai);
+                await restoreToggles(view, live?.preset_settings_openai || data.preset_settings_openai, true, live);
             }
             if (!hasBodies(data)) return;
             data.prompts = await store.restorePrompts(data.prompts);
@@ -427,7 +442,10 @@ export function createColdPromptRuntime({
             }
         });
         wrap('saveServiceSettings', original => async function (...args) {
-            const s = snapshot(this.serviceSettings);
+            const preset = this.serviceSettings, profile = this.activeCharacter?.id;
+            const s = snapshot(preset);
+            const sameOwner = () => current(s) && this.serviceSettings === preset
+                && this.activeCharacter?.id === profile && preset.preset_settings_openai === s.preset_settings_openai;
             // A native editor or another extension can change a previously staged
             // flag. Its explicit save is authoritative for that flag on reload.
             const order = orderFor(this.serviceSettings), flags = lastFlags.get(order);
@@ -435,9 +453,10 @@ export function createColdPromptRuntime({
                 const changes = order.filter(e => flags.has(e.identifier) && flags.get(e.identifier) !== e.enabled);
                 if (changes.length) await saveToggles(this, changes.map(e => [e.identifier, e.enabled]));
             }
-            try { await ready(this.serviceSettings, { evict: true }); }
-            catch (error) { fail(error, s); return; }
-            if (!current(s)) { notify('Preset changed during prompt save; the new preset was not overwritten.', 'warning'); return; }
+            if (!sameOwner()) return false;
+            try { await ready(preset, { evict: true }); }
+            catch (error) { if (sameOwner()) fail(error, s); return false; }
+            if (!sameOwner()) { notify('Preset changed during prompt save; the new preset was not overwritten.', 'warning'); return false; }
             return original.apply(this, args);
         });
         wrap('preparePrompt', original => function (prompt, ...args) {
@@ -657,6 +676,7 @@ export function createColdPromptRuntime({
     attach();
     return {
         ready, importReady, exportReady, readBody, withBody, attach, saveToggles, restoreToggles,
+        readBodies: (entries, visit) => store.readMany(entries, visit),
         isGhostPreset: () => Boolean(catalog(active())),
         async preflight(_chat, _size, abort, type) {
             if (!chatCompletionActive()) return true;

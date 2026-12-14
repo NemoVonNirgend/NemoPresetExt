@@ -19,11 +19,12 @@ let directiveUiTimeout = null;
  * @param {string} promptId - ID of the prompt being activated
  * @param {Function} onResolve - Callback when user resolves the conflict
  */
-export function showConflictToast(issues, promptId, onResolve) {
+export function showConflictToast(issues, promptId, onResolve, { deferChanges = false } = {}) {
     // Check if there's already a toast showing for this prompt
     const existingToast = Array.from(document.querySelectorAll('.nemo-directive-toast'))
         .find(element => element.dataset.promptId === promptId);
     if (existingToast) {
+        if (deferChanges) onResolve(false);
         return;
     }
 
@@ -113,7 +114,11 @@ export function showConflictToast(issues, promptId, onResolve) {
     toast.querySelectorAll('[data-action]').forEach(btn => {
         btn.addEventListener('click', (e) => {
             const action = e.target.dataset.action;
-            handleToastAction(action, issues, promptId, toast, settle);
+            if (deferChanges) {
+                // The queued action owns validation, persistence and rollback.
+                removeToast(toast);
+                settle(action === 'cancel' ? false : action);
+            } else handleToastAction(action, issues, promptId, toast, settle);
         });
     });
 

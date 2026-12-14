@@ -204,6 +204,20 @@ export function migrateFromLocalStorage() {
     // even for users who already completed the older one-time migration.
     migratePromptLibraryFromLocalStorage();
 
+    // Older browser builds kept writing this key after the original migration.
+    try {
+        const raw = localStorage.getItem(OLD_KEYS.FAVORITE_CHARACTERS);
+        if (raw) {
+            const local = JSON.parse(raw);
+            if (Array.isArray(local)) {
+                const saved = Array.isArray(settings.favoriteCharacters) ? settings.favoriteCharacters : [];
+                settings.favoriteCharacters = [...new Set([...saved, ...local].filter(id => typeof id === 'string'))];
+                saveSettingsDebounced();
+                localStorage.removeItem(OLD_KEYS.FAVORITE_CHARACTERS);
+            }
+        }
+    } catch (error) { logger.warn('Could not recover local character favorites', error); }
+
     // Skip if already migrated
     if (settings._migrated) {
         logger.debug('Storage already migrated');
@@ -271,19 +285,6 @@ export function migrateFromLocalStorage() {
             }
         }
 
-        // Migrate favorite characters
-        const favoriteCharacters = localStorage.getItem(OLD_KEYS.FAVORITE_CHARACTERS);
-        if (favoriteCharacters) {
-            try {
-                settings.favoriteCharacters = JSON.parse(favoriteCharacters);
-                localStorage.removeItem(OLD_KEYS.FAVORITE_CHARACTERS);
-                migratedCount++;
-                logger.debug('Migrated favorite characters');
-            } catch (e) {
-                logger.error('Failed to migrate favorite characters', e);
-            }
-        }
-
         // Migrate prompt states
         const promptStates = localStorage.getItem(OLD_KEYS.PROMPT_STATE);
         if (promptStates) {
@@ -338,15 +339,37 @@ export const storage = {
         return extension_settings[NEMO_EXTENSION_NAME]?.promptSnapshots?.[api] || null;
     },
 
-    saveSnapshot(api = 'openai', data) {
+    getSnapshotScope(api = 'openai') {
+        return extension_settings[NEMO_EXTENSION_NAME]?.snapshotScopes?.[api];
+    },
+
+    saveSnapshot(api = 'openai', data, scope) {
         if (!extension_settings[NEMO_EXTENSION_NAME].promptSnapshots) {
             extension_settings[NEMO_EXTENSION_NAME].promptSnapshots = {};
         }
-        extension_settings[NEMO_EXTENSION_NAME].promptSnapshots[api] = data;
+        const settings = extension_settings[NEMO_EXTENSION_NAME];
+        settings.promptSnapshots[api] = data;
+        settings.snapshotScopes ??= {};
+        settings.snapshotScopes[api] = scope ?? null;
         saveSettingsDebounced();
     },
 
     // Navigator metadata
+    // Keep the legacy library intact as the starting point for each API.
+    getPresetLibrary(api) {
+        const metadata = this.getMetadata();
+        metadata.byApi ??= {};
+        if (!Object.hasOwn(metadata.byApi, api)) {
+            metadata.byApi[api] = {
+                folders: structuredClone(metadata.folders || {}),
+                presets: structuredClone(metadata.presets || {}),
+                favorites: [...this.getFavoritePresets()],
+            };
+            this.saveMetadata(metadata);
+        }
+        return metadata.byApi[api];
+    },
+
     getMetadata() {
         return extension_settings[NEMO_EXTENSION_NAME]?.navigatorMetadata || { folders: {}, presets: {} };
     },
@@ -416,7 +439,7 @@ export const storage = {
 
     // Prompt states
     getPromptStates() {
-        return extension_settings[NEMO_EXTENSION_NAME]?.promptStates?.current || [];
+        return extension_settings[NEMO_EXTENSION_NAME]?.promptStates?.current ?? null;
     },
 
     savePromptStates(states) {

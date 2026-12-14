@@ -350,3 +350,84 @@ test('performance runtime initialization and cleanup are idempotent with no new 
     assert.equal(listeners.size,0);assert.equal(restored,1);assert.equal(cleaned,1);
     assert.equal(window.NemoPromptPerformance,undefined);
 });
+
+test('a superseded worker commit cannot hide a reverted document', async () => {
+    const entry = prompt('a', 'original');
+    let onCommit, replacement;
+    const c = client({ createWorker() {
+        const index = new BodySearchIndex();
+        return {
+            terminate() {},
+            postMessage(message) {
+                const result = index.handle(message);
+                if (message.type === 'commit') onCommit?.();
+                this.onmessage({ data: { request: message.request, result } });
+            },
+        };
+    } });
+    try {
+        await c.search('original', [entry]);
+        entry.content = 'changed';
+        onCommit = () => {
+            onCommit = null;
+            entry.content = 'original';
+            replacement = c.search('original', [entry]);
+        };
+        assert.equal(await c.search('changed', [entry]), null);
+        assert.deepEqual([...await replacement], ['a']);
+    } finally { c.dispose(); }
+});
+
+test('stored search verifies a shared pack only once and reuses the warm worker', async () => {
+    const { PromptBodyStore, digest } = await import('../features/cold-prompts/store.js');
+    const { createColdPromptRuntime } = await import('../features/cold-prompts/controller.js');
+    const bodies = Array.from({ length: 128 }, (_, i) => 'needle ' + i);
+    const text = JSON.stringify({ schema: 1, bodies });
+    const sha256 = await digest(text);
+    const ref = { sha256, path: '/user/files/nemo-prompts-' + sha256 + '.json' };
+    const entries = bodies.map((body, index) => ({
+        ...prompt(String(index), ''),
+        nemoPromptBody: { schema: 2, ref, index, characters: body.length, shell: '' },
+    }));
+    let reads = 0;
+    const store = new PromptBodyStore({ fetchFn: async () => {
+        reads++;
+        return { ok: true, status: 200, text: async () => text };
+    } });
+    const previous = globalThis.NemoColdPrompts;
+    const cold = createColdPromptRuntime({ events: {}, types: {}, getManager: () => null, store });
+    globalThis.NemoColdPrompts = cold;
+    const c = client();
+    try {
+        assert.equal((await c.search('needle', entries)).size, 128);
+        assert.equal(reads, 1);
+        assert.equal((await c.search('needle 127', entries)).size, 1);
+        assert.equal(reads, 1);
+        assert.ok(entries.every(entry => entry.content === ''));
+    } finally {
+        c.dispose(); cold.dispose(); globalThis.NemoColdPrompts = previous;
+    }
+});
+
+test('automatic dependencies are validated transitively before the first mutation', async () => {
+    const { installStateActions } = await import('../features/prompt-rendering/state-actions.js');
+    for (const cycle of [false, true]) {
+        const needs = id => '{{// @requires ' + id + '\n@auto-enable-dependencies }}';
+        const prompts = [prompt('a', needs('b')), prompt('b', needs('c')), prompt('c', cycle ? needs('a') : 'body')];
+        const order = prompts.map(({ identifier }) => ({ identifier, enabled: false }));
+        const facade = createDirectiveFacade(ruleParser(), () => prompts);
+        let saves = 0;
+        const pm = { serviceSettings: { prompts }, activeCharacter: { id: 1 },
+            getPromptOrderForCharacter: () => order, isPromptToggleAllowed: () => true,
+            saveServiceSettings: async () => { saves++; } };
+        const actions = installStateActions({ manager: {}, getManager: () => pm, directivesEnabled: () => true,
+            getAllPrompts: () => prompts.map((row, i) => ({ ...row, enabled: order[i].enabled })),
+            validateActivation: facade.validatePromptActivation, parseDirectives: facade.parsePromptDirectives });
+        const toggle = actions.togglePrompt('a');
+        if (cycle) await assert.rejects(toggle, /cyclic/);
+        else await toggle;
+        assert.ok(order.every(row => row.enabled === !cycle));
+        assert.equal(saves, cycle ? 0 : 1);
+        actions.dispose();
+    }
+});

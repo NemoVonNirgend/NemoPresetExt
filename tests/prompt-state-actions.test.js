@@ -99,7 +99,7 @@ test('snapshot application mutates native order without enumerating prompt rows'
     await h.manager.applySnapshot();
     assert.deepEqual(enabled(h), { h: true, a: true, s: true, b: false, locked: true });
     // Two changes, one save: ST debounces each save by ~1 s.
-    assert.equal(h.saves, 1); assert.equal(h.renders, 2); assert.equal(h.legacyCalls, 0);
+    assert.equal(h.saves, 1); assert.equal(h.renders, 1); assert.equal(h.legacyCalls, 0);
     assert.equal(h.adapter.getStats().targetMutations, 2); assert.equal(h.adapter.getStats().batchedSaves, 1);
     assert.equal(h.begin, h.end); h.adapter.dispose();
 });
@@ -114,10 +114,10 @@ test('a batch saves once, keeps toggles paused until that save ends, and rolls b
     const work = h.adapter.applyChanges([{ identifier: 'a', enabled: true }, { identifier: 'b', enabled: false }]);
     while (!release) await new Promise(resolve => setTimeout(resolve, 0));
     assert.equal(started.length, 1); assert.equal(started[0], 0, 'no toggle pause ended before the save');
-    assert.equal(h.begin, 2); assert.equal(h.end, 0);
+    assert.equal(h.begin, 1); assert.equal(h.end, 0);
     assert.deepEqual([enabled(h).a, enabled(h).b], [true, false], 'state applied before the save completes');
     release(); await work;
-    assert.equal(h.end, 2);
+    assert.equal(h.end, 1);
 
     const failing = harness(); fail = true; release = null; started.length = 0;
     failing.pm.saveServiceSettings = h.pm.saveServiceSettings;
@@ -245,5 +245,94 @@ test('all counters in one visual refresh share one current canonical index', () 
     h.pm.getPromptOrderForCharacter().find(e => e.identifier === 'a').enabled = true;
     assert.deepEqual(h.manager.paintSectionCounts(sections)[0], { enabled: 2, total: 3 });
     assert.equal(h.adapter.getStats().sectionReads, 2);
+    h.adapter.dispose();
+});
+
+test('foreign and partial legacy snapshots never disable unmatched rows', async () => {
+    const h = harness({ saved: ['foreign'] });
+    await h.manager.applySnapshot();
+    assert.equal(enabled(h).b, true);
+    assert.equal(h.saves, 0);
+    assert.equal(h.notices.at(-1)[1], 'warning');
+    h.snapshot = ['a', 'foreign'];
+    await h.manager.applySnapshot();
+    assert.equal(enabled(h).a, true);
+    assert.equal(enabled(h).b, true);
+    assert.match(h.notices.at(-1)[0], /2 toggleable/);
+    h.adapter.dispose();
+});
+
+test('scoped snapshots preserve additions and refuse a different profile', async () => {
+    const h = harness({ saved: ['a'] });
+    h.storage.getSnapshotScope = () => ({ profile: 100001, identifiers: ['a'] });
+    await h.manager.applySnapshot();
+    assert.equal(enabled(h).b, true);
+    h.pm.activeCharacter = { id: 100002 };
+    h.snapshot = [];
+    await h.manager.applySnapshot();
+    assert.equal(h.saves, 1);
+    assert.equal(h.notices.at(-1)[1], 'error');
+    h.adapter.dispose();
+});
+
+test('queued restore cannot follow an outstanding save into another preset', async () => {
+    const h = harness({ saved: ['a'] });
+    const gate = Promise.withResolvers(), started = Promise.withResolvers();
+    h.pm.saveServiceSettings = () => { started.resolve(); return gate.promise; };
+    const first = h.adapter.togglePrompt('a');
+    await started.promise;
+    const restore = h.manager.applySnapshot();
+    const second = harness();
+    h.pm = second.pm;
+    gate.resolve();
+    await assert.rejects(first, /preset or active profile/);
+    await restore;
+    assert.equal(enabled(second).a, false);
+    assert.equal(second.saves, 0);
+    assert.equal(enabled(h).a, true, 'completed save stays committed');
+    h.adapter.dispose(); second.adapter.dispose();
+});
+
+test('replacement order entries invalidate queued clicks even in the same preset', async () => {
+    const h = harness();
+    const pending = h.adapter.togglePrompt('b');
+    h.order.splice(0, h.order.length, ...structuredClone(h.order));
+    await assert.rejects(pending, /order or source/);
+    assert.equal(enabled(h).b, true);
+    assert.equal(h.saves, 0);
+    h.adapter.dispose();
+});
+
+test('a switch during the batch render cannot save to the new profile', async () => {
+    const h = harness();
+    h.pm.render = () => { h.pm.activeCharacter = { id: 42 }; };
+    await assert.rejects(h.adapter.applyChanges([{ identifier: 'a', enabled: true },
+        { identifier: 'b', enabled: false }]), /active profile/);
+    assert.deepEqual([enabled(h).a, enabled(h).b], [false, true]);
+    assert.equal(h.saves, 0);
+    h.adapter.dispose();
+});
+
+test('native save refusal rolls back staged flags without counting a successful write', async () => {
+    const h = harness();
+    h.pm.saveServiceSettings = async () => false;
+    await assert.rejects(h.adapter.togglePrompt('b'), /not saved/);
+    assert.equal(enabled(h).b, true);
+    assert.equal(h.adapter.getStats().saves, 0);
+    h.adapter.dispose();
+});
+
+test('bulk restore uses a bounded number of whole-list scans, one render and one save', async () => {
+    const h = harness({ saved: [] });
+    for (let i = 0; i < 300; i++) {
+        h.prompts.push({ identifier: String(i), name: 'row ' + i });
+        h.order.push({ identifier: String(i), enabled: true });
+    }
+    let checks = 0;
+    h.pm.isPromptToggleAllowed = () => { checks++; return true; };
+    await h.manager.applySnapshot();
+    assert.ok(checks <= 6 * h.order.length);
+    assert.equal(h.renders, 1);
+    assert.equal(h.saves, 1);
     h.adapter.dispose();
 });

@@ -54,6 +54,7 @@ function injectHeaderUI() {
     if (!searchForm || document.querySelector('#nemo-char-browse-btn')) return;
 
     const browseButton = document.createElement('button');
+    browseButton.type = 'button';
     browseButton.id = 'nemo-char-browse-btn';
     browseButton.className = 'menu_button';
     browseButton.title = 'Browse Characters';

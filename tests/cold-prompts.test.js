@@ -1051,3 +1051,39 @@ test('a repaired always-on host can retry after a failed probe with cold storage
         assert.doesNotThrow(() => JSON.stringify(after));
     } finally { env.runtime.dispose(); }
 });
+
+test('a required pack read failure explicitly refuses native save', async () => {
+    const env = await installed();
+    try {
+        const optional = env.pm.getPromptById('optional');
+        env.pm.getPromptOrderForCharacter(env.pm.activeCharacter).find(e => e.identifier === 'optional').enabled = true;
+        env.network.files.set(optional[BODY_KEY].ref.path, 'corrupt');
+        assert.equal(await env.pm.saveServiceSettings(), false);
+        assert.equal(env.saved.length, 0);
+    } finally { env.runtime.dispose(); }
+});
+
+test('export recovers a failed second profile read and refuses unverifiable live switches', async () => {
+    let reads = 0;
+    const journal = { async access() {
+        if (++reads === 2) throw new Error('journal unavailable');
+        return new Map([['optional', true]]);
+    } };
+    const h = ghostTestEnvironment({ journal, getUser: () => 'test-user' });
+    try {
+        await h.runtime.importReady({ data: h.data });
+        const saved = structuredClone(h.data);
+        const flag = profile => profile.order.find(e => e.identifier === 'optional');
+        flag(h.data.prompt_order[1]).enabled = false;
+        const exported = structuredClone(saved);
+        await h.runtime.exportReady(exported);
+        assert.equal(reads, 2);
+        assert.deepEqual(exported.prompt_order.map(p => flag(p).enabled), [true, false]);
+        const again = structuredClone(saved);
+        await h.runtime.exportReady(again);
+        assert.equal(flag(again.prompt_order[1]).enabled, false);
+        saved.prompt_order[1].character_id = -99;
+        await assert.rejects(h.runtime.exportReady(saved), /Cannot verify/);
+        assert.throws(() => JSON.stringify(saved));
+    } finally { h.runtime.dispose(); }
+});

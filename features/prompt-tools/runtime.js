@@ -3,6 +3,8 @@ import { NEMO_EXTENSION_NAME, isFeatureEnabled } from '../../core/utils.js';
 import logger from '../../core/logger.js';
 import { initializeStorage, migrateFromLocalStorage } from '../../core/storage-migration.js';
 import { NemoCharacterManager } from '../character-manager/character-manager.js';
+import { recordLibraryEdit, trackLibraryUse } from '../library/browser.js';
+import { startHistory } from '../library/versions.js';
 import { initPresetNavigatorForApi } from '../../archive/navigator.js';
 import { loadAndSetDividerRegex, NemoPresetManager } from '../prompts/prompt-manager.js';
 import { cleanupCategoryTray, initCategoryTray } from '../prompts/category-tray.js';
@@ -155,6 +157,8 @@ export async function initializePromptTools() {
 
     initializeStorage();
     migrateFromLocalStorage();
+    runtimeState.stopTracking = trackLibraryUse(featureEnabled('enableCharacterNavigator'), featureEnabled('enablePresetNavigator'));
+    if (featureEnabled('enablePresetNavigator')) runtimeState.stopHistory = startHistory(recordLibraryEdit);
     applyPromptUiMode(getSettings());
     initializePromptCompatibility({ manager: NemoPresetManager });
 
@@ -196,6 +200,10 @@ export async function initializePromptTools() {
 }
 
 export function cleanupPromptTools() {
+    runtimeState.stopTracking?.();
+    runtimeState.stopTracking = null;
+    runtimeState.stopHistory?.();
+    runtimeState.stopHistory = null;
     runtimeState.initialized = false;
     runtimeState.generation++;
     clearTimeout(runtimeState.reconcileTimer);

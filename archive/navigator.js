@@ -1,6 +1,7 @@
-import { getRequestHeaders, eventSource, event_types } from '../../../../../script.js';
+import { repairFolders, removeFolder, moveItems, updateStar } from '../core/browser-library.js';
+import { eventSource } from '../../../../../script.js';
 import { callGenericPopup, POPUP_TYPE } from '../../../../popup.js';
-import { oai_settings, openai_setting_names, promptManager } from '../../../../openai.js';
+import { Library, recordLibraryUse } from '../features/library/browser.js';
 import { LOG_PREFIX, generateUUID, showColorPickerPopup, debounce, debounce_timeout, showToast } from '../core/utils.js';
 import { CONSTANTS } from '../core/constants.js';
 import storage from '../core/storage-migration.js';
@@ -23,27 +24,14 @@ export class PresetNavigator {
         this.lastSelectedItem = null;
         this.viewMode = 'grid';
         this.currentSort = 'name-asc';
-        this.currentFilter = 'all';
 
         this.isDragging = false;
         this.lastDropTarget = null;
 
         this.init();
+        this.loadMetadata();
     }
 
-    // Sanitize HTML to prevent XSS
-    escapeHtml(unsafe) {
-        if (typeof unsafe !== 'string') return '';
-        return unsafe
-            .replace(/&/g, "&amp;")
-            .replace(/</g, "&lt;")
-            .replace(/>/g, "&gt;")
-            .replace(/"/g, "&quot;")
-            .replace(/'/g, "&#039;");
-    }
-
-    // **FIX:** This now only creates the inner content of the modal.
-    // `callGenericPopup` will provide the outer frame, header, and close button.
     createNavigatorElement() {
         const container = document.createElement('div');
         container.id = `nemo-preset-navigator-content-${generateUUID()}`;
@@ -105,6 +93,7 @@ export class PresetNavigator {
     }
 
     init() {
+        this.library = new Library(this, this.navigatorElement, () => this.saveMetadata(false));
         // Store bound handler references for cleanup
         this.handlers = {
             loadPreset: () => this.loadSelectedPreset(),
@@ -163,9 +152,9 @@ export class PresetNavigator {
         });
 
         try {
-            this.loadMetadata();
             // **FIX:** Await the preset list when opening, not on init.
             this.allPresets = await this.fetchPresetList();
+            this.library.start();
             this.searchInput.value = '';
             this.bulkSelection.clear();
             this.render();
@@ -201,6 +190,7 @@ export class PresetNavigator {
             this.mainView?.removeEventListener('dragleave', this.handlers.dragLeave);
             this.mainView?.removeEventListener('drop', this.handlers.drop);
 
+            this.library.stop();
             this.handlers = null;
         }
 
@@ -229,7 +219,6 @@ export class PresetNavigator {
     render() {
         this.renderBreadcrumbs();
         this.renderGridView();
-        this.updateLoadButton();
         this.updateHeaderControls();
     }
 
@@ -259,134 +248,22 @@ export class PresetNavigator {
         let metadataWasUpdated = false;
         const now = new Date().toISOString();
         this.allPresets.forEach(p => {
-            if (!this.metadata.presets[p.name]) {
-                this.metadata.presets[p.name] = { createdAt: now, lastModified: now };
+            if (!Object.hasOwn(this.metadata.presets, p.name)) {
+                Object.defineProperty(this.metadata.presets, p.name, {
+                    value: { createdAt: now, lastModified: now }, enumerable: true, writable: true, configurable: true,
+                });
                 metadataWasUpdated = true;
             }
         });
-        if (metadataWasUpdated) this.saveMetadata();
+        if (metadataWasUpdated) this.saveMetadata(false);
 
-        const currentFolderId = this.currentPath[this.currentPath.length - 1].id;
-        const searchTerm = this.searchInput.value.toLowerCase().trim();
-
-        let items = [];
-        Object.values(this.metadata.folders)
-            .filter(folder => folder.parentId === currentFolderId)
-            .forEach(folder => items.push({ type: 'folder', data: folder, id: folder.id, name: folder.name }));
-
-        this.allPresets.forEach(p => {
-            const meta = this.metadata.presets[p.name] || {};
-            const isUncategorized = !meta.folderId;
-            const isInCurrentFolder = meta.folderId === currentFolderId;
-            const isInRootAndCurrentIsRoot = isUncategorized && currentFolderId === 'root';
-            if (isInCurrentFolder || isInRootAndCurrentIsRoot) {
-                items.push({ type: 'preset', data: { ...p, ...meta }, id: p.name, name: p.name });
-            }
-        });
-
-        // Cache favorites lookup outside the loop
-        const favorites = (this.currentFilter === 'favorites')
-            ? new Set(storage.getFavoritePresets())
-            : null;
-
-        items = items.filter(item => {
-            // Early return for better performance
-            const itemNameLower = item.name.toLowerCase();
-
-            if (searchTerm && !itemNameLower.includes(searchTerm)) {
-                return false;
-            }
-
-            if (this.currentFilter === 'uncategorized') {
-                return item.type !== 'preset' || !item.data.folderId;
-            }
-
-            if (this.currentFilter === 'has-image') {
-                return item.type !== 'preset' || !!item.data.imageUrl;
-            }
-
-            if (this.currentFilter === 'favorites') {
-                return item.type === 'preset' && favorites.has(item.data.name);
-            }
-
-            return true;
-        });
-
-        items.sort((a, b) => {
-            if (a.type === 'folder' && b.type === 'preset') return -1;
-            if (a.type === 'preset' && b.type === 'folder') return 1;
-            const aDate = a.data.lastModified || a.data.createdAt || '1970-01-01';
-            const bDate = b.data.lastModified || b.data.createdAt || '1970-01-01';
-            switch (this.currentSort) {
-                case 'name-desc': return b.name.localeCompare(a.name);
-                case 'date-asc': return new Date(aDate) - new Date(bDate);
-                case 'date-desc': return new Date(bDate) - new Date(aDate);
-                case 'name-asc':
-                default: return a.name.localeCompare(b.name);
-            }
-        });
-
-        this.mainView.innerHTML = '';
-        this.mainView.className = `view-mode-${this.viewMode}`;
-        this.mainView.classList.add('fade-in');
-
-        if (items.length === 0) {
-            const emptyEl = document.createElement('div');
-            emptyEl.className = 'navigator-empty-state';
-            emptyEl.setAttribute('role', 'status');
-
-            if (searchTerm) {
-                emptyEl.innerHTML = `
-                    <div class="empty-state-icon"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i></div>
-                    <h3>No results for "${this.escapeHtml(searchTerm)}"</h3>
-                    <p>Try a different search term or check your spelling</p>
-                    <button class="menu_button nemo-clear-search-btn" aria-label="Clear search">
-                        <i class="fa-solid fa-times" aria-hidden="true"></i> Clear Search
-                    </button>
-                `;
-
-                // Add clear search handler
-                setTimeout(() => {
-                    const clearBtn = emptyEl.querySelector('.nemo-clear-search-btn');
-                    if (clearBtn) {
-                        clearBtn.addEventListener('click', () => {
-                            this.searchInput.value = '';
-                            this.renderGridView();
-                            this.searchInput.focus();
-                        });
-                    }
-                }, 0);
-            } else {
-                emptyEl.innerHTML = `
-                    <div class="empty-state-icon"><i class="fa-solid fa-folder-open" aria-hidden="true"></i></div>
-                    <h3>This folder is empty</h3>
-                    <p>Drag presets here to organize them, or import a new preset</p>
-                    <div class="empty-state-actions">
-                        <button class="menu_button nemo-import-action" aria-label="Import preset">
-                            <i class="fa-solid fa-file-import" aria-hidden="true"></i> Import Preset
-                        </button>
-                    </div>
-                `;
-
-                // Add import handler
-                setTimeout(() => {
-                    const importBtn = emptyEl.querySelector('.nemo-import-action');
-                    if (importBtn) {
-                        importBtn.addEventListener('click', () => this.importPreset());
-                    }
-                }, 0);
-            }
-
-            this.mainView.appendChild(emptyEl);
-            return;
+        if (this.indexSource !== this.allPresets) {
+            this.indexSource = this.allPresets;
+            this.byName = new Map(this.allPresets.map(item => [item.name, item]));
         }
-
-        items.forEach(item => {
-            const itemEl = (this.viewMode === 'grid') ? this.createGridItem(item) : this.createListItem(item);
-            this.mainView.appendChild(itemEl);
-        });
-        this.updateBulkSelectionVisuals();
+        this.stars = new Set(this.metadata.favorites);
         this.renderFavoritesSidebar();
+        this.library.render();
     }
 
     createGridItem(item) {
@@ -426,8 +303,7 @@ export class PresetNavigator {
             favoriteBtn.className = 'menu_button nemo-favorite-btn';
             favoriteBtn.title = 'Toggle favorite';
 
-            const favorites = storage.getFavoritePresets();
-            const isFavorite = favorites.includes(data.name);
+            const isFavorite = this.stars.has(data.name);
             favoriteBtn.innerHTML = `<i class="fa-solid fa-star ${isFavorite ? 'favorite-active' : ''}"></i>`;
 
             favoriteBtn.addEventListener('click', (e) => {
@@ -542,17 +418,19 @@ export class PresetNavigator {
     }
 
     async handleGridDoubleClick(e) {
+        if (e.target.closest('button')) return;
         const item = e.target.closest('.grid-item.preset');
         if (!item) return;
         const { id, value } = item.dataset;
         this.mainView.querySelectorAll('.grid-item.selected').forEach(el => el.classList.remove('selected'));
         item.classList.add('selected');
-        this.selectedPreset = { value, filename: id };
+        this.selectedPreset = { value, name: id };
         this.updateLoadButton();
         await this.loadSelectedPreset();
     }
 
     handleGridClick(e) {
+        if (e.target.closest('.nemo-favorite-btn')) return;
         const menuBtn = e.target.closest('.nemo-item-menu-btn');
         if (menuBtn) {
             e.preventDefault(); e.stopPropagation();
@@ -567,7 +445,11 @@ export class PresetNavigator {
         if (!item) return;
         const { type, id, value } = item.dataset;
 
-        if (e.shiftKey && this.lastSelectedItem) {
+        if (e.shiftKey || e.ctrlKey || e.metaKey || type === 'folder') {
+            this.selectedPreset = { name: null, value: null };
+            this.mainView.querySelector('.grid-item.selected')?.classList.remove('selected');
+        }
+        if (e.shiftKey && this.library.grid.anchor) {
             this.handleShiftClick(item);
         } else if (e.ctrlKey || e.metaKey) {
             this.toggleBulkSelection(id);
@@ -607,13 +489,12 @@ export class PresetNavigator {
         let itemsHTML = '';
 
         if (isBulk) {
-            itemsHTML = `<li data-action="bulk_move"><i class="fa-solid fa-folder-plus"></i><span>Move ${this.bulkSelection.size} items...</span></li><li data-action="bulk_delete"><i class="fa-solid fa-trash-can"></i><span>Delete ${this.bulkSelection.size} items</span></li>`;
+            itemsHTML = `<li data-action="bulk_move"><i class="fa-solid fa-folder-plus"></i><span>Move ${this.bulkSelection.size} items...</span></li><li data-action="reset_organization"><i class="fa-solid fa-folder-open"></i><span>Reset organization for ${this.bulkSelection.size} items</span></li>`;
         } else if (type === 'folder') {
             itemsHTML = '<li data-action="rename_folder"><i class="fa-solid fa-i-cursor"></i><span>Rename</span></li><li data-action="set_folder_color"><i class="fa-solid fa-palette"></i><span>Set Color</span></li><li data-action="delete_folder"><i class="fa-solid fa-trash-can"></i><span>Delete</span></li>';
         } else if (type === 'preset') {
             // Check if preset is favorited
-            const favorites = storage.getFavoritePresets();
-            const isFavorite = favorites.includes(id);
+            const isFavorite = this.stars.has(id);
             const favoriteAction = isFavorite ? 'unfavorite' : 'favorite';
             const favoriteText = isFavorite ? 'Remove from Favorites' : 'Add to Favorites';
             const favoriteIcon = isFavorite ? 'fa-star-half-stroke' : 'fa-star';
@@ -672,8 +553,7 @@ export class PresetNavigator {
             case 'delete_folder': {
                 const confirmed = await callGenericPopup(`Delete "${this.metadata.folders[id].name}"? Presets inside will become unassigned.`, POPUP_TYPE.CONFIRM);
                 if (confirmed) {
-                    Object.values(this.metadata.presets).forEach(p => { if (p.folderId === id) delete p.folderId; });
-                    delete this.metadata.folders[id]; this.saveMetadata(); this.render();
+                    removeFolder(this.metadata, id); this.saveMetadata(); this.render();
                 }
                 break;
             }
@@ -694,19 +574,25 @@ export class PresetNavigator {
                 break;
             }
             case 'bulk_move': { this.moveItemToFolderDialog(Array.from(this.bulkSelection)); break; }
-            case 'bulk_delete': {
-                const confirmed = await callGenericPopup(`Delete ${this.bulkSelection.size} selected items? This cannot be undone.`, POPUP_TYPE.CONFIRM);
+            case 'reset_organization': {
+                const ids = [...this.bulkSelection];
+                const confirmed = await callGenericPopup(
+                    `Reset organization for ${ids.length} items? Selected presets return to Home. Selected folders are removed and their child folders move up. Presets, images and favorites are kept.`,
+                    POPUP_TYPE.CONFIRM);
                 if (confirmed) {
-                    this.bulkSelection.forEach(itemId => {
-                        if (this.metadata.presets[itemId]) delete this.metadata.presets[itemId];
-                        if (this.metadata.folders[itemId]) delete this.metadata.folders[itemId];
-                    });
-                    this.saveMetadata(); this.bulkSelection.clear(); this.render();
+                    for (const key of ids) {
+                        if (Object.hasOwn(this.metadata.folders, key)) removeFolder(this.metadata, key);
+                        else if (this.metadata.presets[key]) delete this.metadata.presets[key].folderId;
+                    }
+                    this.bulkSelection.clear();
+                    this.saveMetadata();
+                    this.render();
                 }
                 break;
             }
         }
     }
+
     hideContextMenu() {
         // Remove by reference first (most efficient)
         if (this.currentContextMenu) {
@@ -777,7 +663,7 @@ export class PresetNavigator {
     updateLoadButton() {
         const btn = this.navigatorElement.querySelector('#navigator-load-btn'); if (!btn) return;
         const selectedCount = this.bulkSelection.size;
-        if (selectedCount > 1) {
+        if (selectedCount > 0) {
             btn.disabled = true; btn.innerHTML = `<i class="fa-solid fa-ban"></i> ${selectedCount} items selected`;
         } else if (this.selectedPreset.value !== null) {
             btn.disabled = false; btn.innerHTML = `<i class="fa-solid fa-upload"></i> Load Selected Preset`;
@@ -786,103 +672,65 @@ export class PresetNavigator {
         }
     }
     async loadSelectedPreset() {
-        if (this.selectedPreset.value === null) return;
-        const select = document.querySelector(`select[data-preset-manager-for="${this.apiType}"]`);
-        if (select) {
-            // Capture prompt states before loading new preset
-            if (window.NemoPresetManager && typeof window.NemoPresetManager.capturePromptStates === 'function') {
-                window.NemoPresetManager.capturePromptStates();
-            }
+        if (!this.selectedPreset.name) return;
+        if (!activatePreset(this.apiType, this.selectedPreset)) {
+            this.selectedPreset = { value: null, name: null };
+            this.allPresets = await this.fetchPresetList();
+            this.render();
+            return;
+        }
+        this.navigatorElement.closest('.popup_outer, dialog.popup')?.querySelector('.popup-button-close')?.click();
+    }
 
-            select.value = this.selectedPreset.value;
-            select.dispatchEvent(new Event('change', { bubbles: true }));
-            // The popup will be closed by the native display popup handler.
-            // Find the close button of the generic popup and click it.
-            const popupCloseButton = this.navigatorElement.closest('.popup_outer, dialog.popup')?.querySelector('.popup-button-close');
-            if(popupCloseButton) popupCloseButton.click();
-        } else {
-            showToast(`Could not find the preset dropdown for "${this.apiType}".`, 'error');
-        }
-    }
     loadMetadata() {
-        try {
-            this.metadata = storage.getMetadata();
-            this.metadata.folders = this.metadata.folders || {};
-            this.metadata.presets = this.metadata.presets || {};
-        }
-        catch (ex) {
-            console.error(`${LOG_PREFIX} Failed to load navigator metadata.`, ex);
-            this.metadata = { folders: {}, presets: {} };
-        }
+        this.metadata = storage.getPresetLibrary(this.apiType);
+        if (repairFolders(this.metadata)) this.saveMetadata();
     }
-    async saveMetadata() {
-        storage.saveMetadata(this.metadata);
+
+    saveMetadata(record = true) {
+        if (record) this.library.beforeSave();
+        const library = storage.getMetadata();
+        library.byApi[this.apiType] = this.metadata;
+        storage.saveMetadata(library);
     }
+
     updateMetadataTimestamp(id, type) { const item = (type === 'folder') ? this.metadata.folders[id] : this.metadata.presets[id]; if (item) item.lastModified = new Date().toISOString(); }
-    async moveItemToFolder(itemId, folderId) {
-        const itemType = this.metadata.folders[itemId] ? 'folder' : 'preset';
-        const itemName = itemType === 'folder' ? this.metadata.folders[itemId].name : (this.allPresets.find(p => p.name === itemId)?.name || itemId);
-        if (itemType === 'folder') { this.metadata.folders[itemId].parentId = folderId; }
-        else { this.metadata.presets[itemId] = this.metadata.presets[itemId] || {}; this.metadata.presets[itemId].folderId = folderId; }
-        this.updateMetadataTimestamp(itemId, itemType); this.saveMetadata(); this.render();
-        showToast(`Moved "${itemName}" to folder`, 'success');
+    moveItemToFolder(itemId, folderId) {
+        const ids = this.bulkSelection.has(itemId) ? [...this.bulkSelection] : [itemId];
+        this.moveSelection(ids, folderId);
     }
-    async moveItemToFolderDialog(itemIds) {
-        const folderNames = Object.values(this.metadata.folders).map(f => f.name).join(', ');
-        if (!folderNames) { showToast('No folders created yet. Create a folder first.', 'info'); return; }
-        const targetName = await callGenericPopup(`Enter folder name to move to:\n(${folderNames})`, POPUP_TYPE.INPUT);
-        const targetFolder = Object.values(this.metadata.folders).find(f => f.name.toLowerCase() === targetName?.toLowerCase());
-        if (targetFolder) {
-            itemIds.forEach(id => {
-                const isFolder = !!this.metadata.folders[id];
-                if (isFolder) { this.metadata.folders[id].parentId = targetFolder.id; this.updateMetadataTimestamp(id, 'folder'); }
-                else { this.metadata.presets[id] = this.metadata.presets[id] || {}; this.metadata.presets[id].folderId = targetFolder.id; this.updateMetadataTimestamp(id, 'preset'); }
-            });
-            this.saveMetadata(); this.render();
-        } else if (targetName) {
-            showToast(`Folder "${targetName}" not found.`, 'error');
+
+    moveSelection(ids, destination) {
+        if (!moveItems(this.metadata, ids, destination, this.byName)) {
+            showToast('Invalid folder move. No items were moved.', 'warning');
+            return;
         }
+        this.bulkSelection.clear();
+        this.saveMetadata();
+        this.render();
     }
+
+    moveItemToFolderDialog(ids) {
+        return this.library.move(ids);
+    }
+
     toggleBulkSelection(id) { if (this.bulkSelection.has(id)) { this.bulkSelection.delete(id); } else { this.bulkSelection.add(id); } this.updateBulkSelectionVisuals(); }
     handleShiftClick(clickedItem) {
-        const allVisibleItems = Array.from(this.mainView.querySelectorAll('.grid-item'));
-        const startIndex = allVisibleItems.indexOf(this.lastSelectedItem); const endIndex = allVisibleItems.indexOf(clickedItem);
-        if (startIndex === -1 || endIndex === -1) return;
-        const [start, end] = [startIndex, endIndex].sort((a, b) => a - b);
-        for (let i = start; i <= end; i++) { this.bulkSelection.add(allVisibleItems[i].dataset.id); }
-        this.updateBulkSelectionVisuals();
+        this.library.grid.range(clickedItem);
     }
+
     updateBulkSelectionVisuals() { this.mainView.querySelectorAll('.grid-item').forEach(el => el.classList.toggle('bulk-selected', this.bulkSelection.has(el.dataset.id))); }
     handleKeyDown(e) {
         // ESC key closes the navigator
         if (e.key === 'Escape') {
             e.preventDefault();
-            const closeButton = document.querySelector('.popup-button-close');
+            const closeButton = this.navigatorElement.closest('.popup_outer, dialog.popup')?.querySelector('.popup-button-close');
             if (closeButton) {
                 closeButton.click();
             }
             return;
         }
 
-        // Space key for quick look
-        if (e.key === ' ' && this.selectedPreset.name && !e.target.matches('input, textarea')) {
-            e.preventDefault();
-            const presetData = this.allPresets.find(p => p.name === this.selectedPreset.name);
-            if (presetData) {
-                const presetContent = oai_settings[presetData.value];
-                const content = presetContent ? JSON.stringify(presetContent, null, 2) : 'Could not load preset content.';
-                const quickLook = document.createElement('div');
-                const quickLookHeading = document.createElement('h3');
-                const quickLookPre = document.createElement('pre');
-                quickLookHeading.textContent = `Quick Look: ${presetData.name}`;
-                quickLookPre.textContent = content;
-                quickLook.append(quickLookHeading, quickLookPre);
-                callGenericPopup(quickLook, POPUP_TYPE.DISPLAY, '', {
-                    wide: true,
-                    leftAlign: true,
-                });
-            }
-        }
     }
     toggleViewMode() { this.viewMode = (this.viewMode === 'grid') ? 'list' : 'grid'; this.render(); }
     updateHeaderControls() {
@@ -903,17 +751,10 @@ export class PresetNavigator {
         });
     }
     showFilterMenu(e) {
-        e.stopPropagation(); this.hideContextMenu();
-        const options = { 'all': 'All Items', 'favorites': '⭐ Favorites', 'uncategorized': 'Uncategorized', 'has-image': 'With Images' };
-        const menu = document.createElement('ul'); menu.className = 'nemo-context-menu';
-        menu.innerHTML = Object.entries(options).map(([key, value]) => `<li data-action="filter" data-value="${key}" class="${this.currentFilter === key ? 'active' : ''}">${value}</li>`).join('');
-        this.showMiniMenu(e.currentTarget, menu);
-        menu.addEventListener('click', (me) => {
-            const li = me.target.closest('li[data-action="filter"]');
-            if (li) { this.currentFilter = li.dataset.value; this.render(); }
-            this.hideContextMenu();
-        });
+        e.stopPropagation();
+        this.library.filters().catch(error => toastr.error(error.message));
     }
+
     showMiniMenu(anchor, menu) {
         // Find the popup container - ST uses .popup_outer or dialog.popup
         const popupContainer = anchor.closest('.popup_outer, dialog.popup, .popup');
@@ -933,173 +774,41 @@ export class PresetNavigator {
         }
         menu.style.display = 'block';
     }
-    async importPreset() {
-        const input = document.createElement('input');
-        input.type = 'file';
-        input.accept = '.json,.settings';
-        input.style.display = 'none';
-
-        const cleanup = () => {
-            if (document.body.contains(input)) {
-                document.body.removeChild(input);
-            }
-        };
-
-        input.onchange = async (event) => {
-            const file = event.target.files[0];
-            if (!file) {
-                cleanup();
-                return;
-            }
-
-            const fileName = file.name.replace(/\.[^/.]+$/, "");
-
-            try {
-                // File size check
-                const maxSize = CONSTANTS.FILE.MAX_FILE_SIZE;
-                if (file.size > maxSize) {
-                    const maxSizeMB = (maxSize / 1024 / 1024).toFixed(0);
-                    const fileSizeMB = (file.size / 1024 / 1024).toFixed(2);
-                    throw new Error(`File too large (max ${maxSizeMB}MB). File size: ${fileSizeMB}MB`);
-                }
-
-                // Parse and validate JSON
-                const presetBody = JSON.parse(await file.text());
-
-                // Validate preset structure
-                if (typeof presetBody !== 'object' || presetBody === null) {
-                    throw new Error("Invalid preset file format: not a valid JSON object");
-                }
-                if (typeof presetBody.temp !== 'number' && typeof presetBody.temperature !== 'number') {
-                    throw new Error("Invalid preset: missing temperature setting");
-                }
-
-                // Check for duplicate
-                if (Object.keys(openai_setting_names).includes(fileName)) {
-                    const confirmed = await callGenericPopup(
-                        `Preset "${this.escapeHtml(fileName)}" already exists. Overwrite?`,
-                        POPUP_TYPE.CONFIRM
-                    );
-                    if (!confirmed) {
-                        cleanup();
-                        return;
-                    }
-                }
-
-                // Network request with timeout
-                const controller = new AbortController();
-                const timeoutId = setTimeout(() => controller.abort(), CONSTANTS.TIMEOUTS.NETWORK_REQUEST);
-
-                const saveResponse = await fetch(
-                    `/api/presets/save-openai?name=${encodeURIComponent(fileName)}`,
-                    {
-                        method: 'POST',
-                        headers: getRequestHeaders(),
-                        body: JSON.stringify(presetBody),
-                        signal: controller.signal
-                    }
-                );
-
-                clearTimeout(timeoutId);
-
-                if (!saveResponse.ok) {
-                    const errorText = await saveResponse.text();
-                    throw new Error(`Server error (${saveResponse.status}): ${errorText}`);
-                }
-
-                const result = await saveResponse.json();
-                const { name: newName, key: newKey } = result;
-
-                if (!newName || !newKey) {
-                    throw new Error("Server response missing preset details");
-                }
-
-                openai_setting_names[newName] = newKey;
-                oai_settings[newKey] = presetBody;
-
-                const select = document.querySelector(`select[data-preset-manager-for="${this.apiType}"]`);
-                if (select && !Array.from(select.options).some(option => option.value === newKey)) {
-                    select.appendChild(new Option(newName, newKey));
-                }
-
-                showToast(`Preset "${fileName}" imported successfully! ✓`, 'success');
-                this.allPresets = await this.fetchPresetList();
-                this.render();
-
-            } catch (ex) {
-                console.error(`${LOG_PREFIX} Preset import error:`, ex);
-
-                let errorMessage = '<div style="text-align: left;">';
-                errorMessage += '<h3 style="color: #ff6b6b; margin-bottom: 10px;">❌ Import Failed</h3>';
-
-                if (ex.name === 'AbortError') {
-                    errorMessage += '<p><strong>Issue:</strong> Request timeout (server took too long to respond)</p>';
-                    errorMessage += '<p><strong>Solutions:</strong></p><ul>';
-                    errorMessage += '<li>Check your internet connection</li>';
-                    errorMessage += '<li>Verify the server is running properly</li>';
-                    errorMessage += '<li>Try importing a smaller file</li>';
-                    errorMessage += '</ul>';
-                } else if (ex.name === 'SyntaxError') {
-                    errorMessage += '<p><strong>Issue:</strong> Invalid JSON format in file</p>';
-                    errorMessage += '<p><strong>Solutions:</strong></p><ul>';
-                    errorMessage += '<li>Ensure the file is a valid JSON preset</li>';
-                    errorMessage += '<li>Open the file in a text editor to check for syntax errors</li>';
-                    errorMessage += '<li>Try re-exporting the preset from the source</li>';
-                    errorMessage += '</ul>';
-                } else if (ex.name === 'QuotaExceededError') {
-                    errorMessage += '<p><strong>Issue:</strong> Storage quota exceeded</p>';
-                    errorMessage += '<p><strong>Solutions:</strong></p><ul>';
-                    errorMessage += '<li>Delete unused presets to free up space</li>';
-                    errorMessage += '<li>Clear browser cache and try again</li>';
-                    errorMessage += '</ul>';
-                } else if (ex.message.includes('File too large')) {
-                    errorMessage += '<p><strong>Issue:</strong> ' + this.escapeHtml(ex.message) + '</p>';
-                    errorMessage += '<p><strong>Solutions:</strong></p><ul>';
-                    errorMessage += '<li>The file exceeds the 10MB size limit</li>';
-                    errorMessage += '<li>Verify you\'re importing a preset file, not a different type</li>';
-                    errorMessage += '</ul>';
-                } else if (ex.message.includes('Invalid preset')) {
-                    errorMessage += '<p><strong>Issue:</strong> ' + this.escapeHtml(ex.message) + '</p>';
-                    errorMessage += '<p><strong>Solutions:</strong></p><ul>';
-                    errorMessage += '<li>Ensure this is a valid OpenAI preset file</li>';
-                    errorMessage += '<li>Check that required fields (temperature, etc.) are present</li>';
-                    errorMessage += '</ul>';
-                } else {
-                    errorMessage += '<p><strong>Issue:</strong> ' + this.escapeHtml(ex.message) + '</p>';
-                    errorMessage += '<p><strong>What to try:</strong></p><ul>';
-                    errorMessage += '<li>Verify the file is a valid preset</li>';
-                    errorMessage += '<li>Check server logs for more details</li>';
-                    errorMessage += '<li>Try restarting SillyTavern if the issue persists</li>';
-                    errorMessage += '</ul>';
-                }
-
-                errorMessage += '</div>';
-                callGenericPopup(errorMessage, POPUP_TYPE.TEXT);
-            } finally {
-                cleanup();
-            }
-        };
-
-        document.body.appendChild(input);
-        input.click();
+    importPreset() {
+        // Let ST choose the format, handle duplicates and run native import hooks.
+        const selector = this.apiType === 'openai' ? '#import_oai_preset'
+            : `[data-preset-manager-import="${this.apiType}"]`;
+        const control = document.querySelector(selector);
+        if (!control || control.matches(':disabled, [aria-disabled="true"]')) {
+            showToast('No native import control is available for this API.', 'warning');
+            return;
+        }
+        this.navigatorElement.closest('.popup_outer, dialog.popup')?.querySelector('.popup-button-close')?.click();
+        control.click();
     }
 
     togglePresetFavorite(presetName) {
-        const wasAdded = storage.toggleFavoritePreset(presetName);
+        if (this.stars.has(presetName)) this.stars.delete(presetName);
+        else this.stars.add(presetName);
+        this.metadata.favorites = [...this.stars];
+        this.saveMetadata(false);
 
         // Trigger favorites update event
         eventSource.emit('nemo_favorites_updated');
 
-        // Re-render to update the star icons and favorites sidebar
-        this.render();
-        this.renderFavoritesSidebar();
+        updateStar(this, presetName, this.stars.has(presetName));
     }
 
     renderFavoritesSidebar() {
         const favoritesList = this.navigatorElement.querySelector('#navigator-favorites-list');
         if (!favoritesList) return;
 
-        const favorites = storage.getFavoritePresets();
+        const favorites = [...this.stars].filter(id => this.byName.has(id)).slice(0, 12);
+        // Filtering and sorting the grid do not change the favorites sidebar.
+        if (this.sidebarSource === this.allPresets && this.sidebarIds?.length === favorites.length
+            && favorites.every((id, i) => this.sidebarIds[i] === id)) return;
+        this.sidebarIds = favorites;
+        this.sidebarSource = this.allPresets;
         favoritesList.innerHTML = '';
 
         if (favorites.length === 0) {
@@ -1108,7 +817,7 @@ export class PresetNavigator {
         }
 
         favorites.forEach(presetName => {
-            const preset = this.allPresets.find(p => p.name === presetName);
+            const preset = this.byName.get(presetName);
             if (preset) {
                 const favoriteItem = document.createElement('div');
                 favoriteItem.className = 'navigator-favorite-item';
@@ -1125,9 +834,11 @@ export class PresetNavigator {
                 favoriteName.textContent = preset.name;
                 favoriteName.title = preset.name;
                 favoriteItem.addEventListener('click', () => {
-                    // Select this preset
+                    this.bulkSelection.clear();
+                    this.updateBulkSelectionVisuals();
+                    this.mainView.querySelector('.grid-item.selected')?.classList.remove('selected');
                     this.selectedPreset = { value: preset.value, name: preset.name };
-                    this.render();
+                    this.updateLoadButton();
                 });
 
                 favoriteItem.addEventListener('dblclick', () => {
@@ -1150,38 +861,44 @@ export class PresetNavigator {
     }
 }
 
+function activatePreset(apiType, preset) {
+    const select = document.querySelector(`select[data-preset-manager-for="${apiType}"]`);
+    const options = Array.from(select?.options || []);
+    const matches = options.filter(option => option.textContent === preset.name);
+    if (!select || select.disabled || matches.length !== 1 || matches[0].disabled
+        || matches[0].value !== preset.value || options.filter(option => option.value === preset.value).length !== 1) {
+        showToast('Preset list changed. Select the preset again.', 'warning');
+        renderFavorites(apiType);
+        return false;
+    }
+    window.NemoPresetManager?.capturePromptStates?.();
+    select.value = preset.value;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    recordLibraryUse(apiType, preset.name);
+    return true;
+}
+
 function renderFavorites(apiType) {
     const container = document.getElementById(`nemo-favorites-container-${apiType}`);
     const select = document.querySelector(`select[data-preset-manager-for="${apiType}"]`);
     if (!container || !select) return;
-
-    container.innerHTML = '';
-    const favorites = storage.getFavoritePresets();
-    if (favorites.length === 0) {
-        container.style.display = 'none';
-        return;
+    const options = new Map(Array.from(select.options, opt => [opt.textContent, opt.value]));
+    container.replaceChildren();
+    const favorites = storage.getMetadata().byApi?.[apiType]?.favorites ?? storage.getFavoritePresets();
+    for (const name of favorites) {
+        if (!options.has(name)) continue;
+        const preset = { name, value: options.get(name) };
+        const button = document.createElement('div');
+        button.className = 'nemo-favorite-preset-button';
+        button.textContent = name;
+        button.title = `Load preset: ${name}`;
+        button.addEventListener('click', () => activatePreset(apiType, preset));
+        container.appendChild(button);
     }
-    container.style.display = 'flex';
-
-    for (const presetId of favorites) {
-        const option = Array.from(select.options).find(opt => opt.value === presetId);
-        if (option) {
-            const button = document.createElement('div');
-            button.className = 'nemo-favorite-preset-button';
-            button.textContent = option.textContent;
-            button.title = `Load preset: ${option.textContent}`;
-            button.addEventListener('click', () => {
-                // Capture prompt states before loading new preset
-                if (window.NemoPresetManager && typeof window.NemoPresetManager.capturePromptStates === 'function') {
-                    window.NemoPresetManager.capturePromptStates();
-                }
-                select.value = presetId;
-                select.dispatchEvent(new Event('change'));
-            });
-            container.appendChild(button);
-        }
-    }
+    container.style.display = container.childElementCount ? 'flex' : 'none';
 }
+
+const subscribed = new Set();
 
 export function initPresetNavigatorForApi(apiType) {
     const selector = `select[data-preset-manager-for="${apiType}"]`;
@@ -1191,6 +908,7 @@ export function initPresetNavigatorForApi(apiType) {
     const wrapper = document.createElement('div');
     wrapper.className = 'nemo-preset-selector-wrapper';
     const browseButton = document.createElement('button');
+    browseButton.type = 'button';
     browseButton.textContent = 'Browse...';
     browseButton.className = 'menu_button interactable';
     browseButton.addEventListener('click', () => {
@@ -1207,5 +925,8 @@ export function initPresetNavigatorForApi(apiType) {
     wrapper.parentElement.insertBefore(favoritesContainer, wrapper.nextSibling);
 
     renderFavorites(apiType);
-    eventSource.on('nemo_favorites_updated', () => renderFavorites(apiType));
+    if (!subscribed.has(apiType)) {
+        subscribed.add(apiType);
+        eventSource.on('nemo_favorites_updated', () => renderFavorites(apiType));
+    }
 }

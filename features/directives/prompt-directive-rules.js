@@ -687,6 +687,45 @@ export function validatePromptActivation(promptId, allPrompts) {
     return deduplicatedIssues;
 }
 
+// Index only relationships consulted by validatePromptActivation. Keep source
+// order for ambiguous names and share the mutable state rows for this batch.
+validatePromptActivation.prepareBatch = function (prompts, parse) {
+    const byId = new Map(), names = new Map(), reverse = new Map();
+    const categories = new Map(), groups = new Map();
+    function add(map, key, row) {
+        if (!map.has(key)) map.set(key, []);
+        map.get(key).push(row);
+    }
+    for (const [position, row] of prompts.entries()) {
+        const rules = parse(row);
+        const keys = new Set([row.identifier, row.name].map(normalizePromptReference));
+        byId.set(row.identifier, { row, position, rules, keys });
+        for (const key of keys) add(names, key, row);
+        for (const ref of [...rules.exclusiveWith, ...rules.conflictsWith]) add(reverse, normalizePromptReference(ref), row);
+        for (const category of rules.categories) add(categories, category, row);
+        if (rules.mutualExclusiveGroup) add(groups, rules.mutualExclusiveGroup, row);
+    }
+    const matches = ref => names.get(normalizePromptReference(ref)) || [];
+    return {
+        dependencies(id) {
+            const item = byId.get(id);
+            return item?.rules.requires.map(ref => matches(ref)[0]) || [];
+        },
+        candidates(id) {
+            const item = byId.get(id);
+            if (!item) return [];
+            const { row, rules, keys } = item;
+            const related = new Set([row]);
+            function include(rows) { for (const other of rows || []) related.add(other); }
+            for (const ref of [...rules.requires, ...rules.exclusiveWith, ...rules.conflictsWith]) include(matches(ref));
+            for (const key of keys) include(reverse.get(key));
+            include(categories.get(rules.maxOnePerCategory));
+            include(groups.get(rules.mutualExclusiveGroup));
+            return [...related].sort((a, b) => byId.get(a.identifier).position - byId.get(b.identifier).position);
+        },
+    };
+};
+
 /**
  * Get all prompts with their enabled state
  * @returns {Array} Array of prompts
@@ -983,101 +1022,30 @@ export function evaluateMessageTriggers(messageCount, allPrompts) {
         if (!prompt.content) continue;
 
         const directives = parsePromptDirectives(prompt.content);
-        const isEnabled = prompt.enabled;
-
-        // @enable-at-message - Enable when message count is reached (one-time)
-        if (directives.enableAtMessage !== null && !isEnabled) {
-            if (messageCount >= directives.enableAtMessage) {
-                result.toEnable.push(prompt.identifier);
-                result.triggered.push({
-                    id: prompt.identifier,
-                    name: prompt.name,
-                    action: 'enable',
-                    reason: `Message count (${messageCount}) >= enable threshold (${directives.enableAtMessage})`
-                });
-            }
+        // The latest reached boundary wins. A disable wins an exact tie.
+        let winner;
+        function consider(at, enabled, reason) {
+            if (at == null || messageCount < at || (winner && (winner.at > at || (winner.at === at && enabled)))) return;
+            winner = { at, enabled, reason };
         }
-
-        // @disable-at-message - Disable when message count is reached (one-time)
-        if (directives.disableAtMessage !== null && isEnabled) {
-            if (messageCount >= directives.disableAtMessage) {
-                result.toDisable.push(prompt.identifier);
-                result.triggered.push({
-                    id: prompt.identifier,
-                    name: prompt.name,
-                    action: 'disable',
-                    reason: `Message count (${messageCount}) >= disable threshold (${directives.disableAtMessage})`
-                });
-            }
-        }
-
-        // @message-range - Active only within range
-        if (directives.messageRange !== null) {
+        consider(directives.enableAtMessage, true, 'enable threshold');
+        consider(directives.disableAtMessage, false, 'disable threshold');
+        consider(directives.enableAfterMessage, true, 'permanent enable threshold');
+        consider(directives.disableAfterMessage, false, 'permanent disable threshold');
+        if (directives.messageRange) {
             const { start, end } = directives.messageRange;
-            const shouldBeActive = messageCount >= start && messageCount <= end;
-
-            if (shouldBeActive && !isEnabled) {
-                result.toEnable.push(prompt.identifier);
-                result.triggered.push({
-                    id: prompt.identifier,
-                    name: prompt.name,
-                    action: 'enable',
-                    reason: `Message count (${messageCount}) entered range [${start}-${end === Infinity ? '∞' : end}]`
-                });
-            } else if (!shouldBeActive && isEnabled) {
-                result.toDisable.push(prompt.identifier);
-                result.triggered.push({
-                    id: prompt.identifier,
-                    name: prompt.name,
-                    action: 'disable',
-                    reason: `Message count (${messageCount}) outside range [${start}-${end === Infinity ? '∞' : end}]`
-                });
-            }
+            if (messageCount < start) consider(-1, false, 'before range');
+            consider(start, true, 'entered range');
+            consider(end + 1, false, 'after range');
         }
-
-        // @enable-after-message - Permanent enable after threshold
-        if (directives.enableAfterMessage !== null && !isEnabled) {
-            if (messageCount >= directives.enableAfterMessage) {
-                result.toEnable.push(prompt.identifier);
-                result.triggered.push({
-                    id: prompt.identifier,
-                    name: prompt.name,
-                    action: 'enable',
-                    reason: `Message count (${messageCount}) >= permanent enable threshold (${directives.enableAfterMessage})`
-                });
-            }
-        }
-
-        // @disable-after-message - Permanent disable after threshold
-        if (directives.disableAfterMessage !== null && isEnabled) {
-            if (messageCount >= directives.disableAfterMessage) {
-                result.toDisable.push(prompt.identifier);
-                result.triggered.push({
-                    id: prompt.identifier,
-                    name: prompt.name,
-                    action: 'disable',
-                    reason: `Message count (${messageCount}) >= permanent disable threshold (${directives.disableAfterMessage})`
-                });
-            }
-        }
+        if (!winner || winner.enabled === Boolean(prompt.enabled)) continue;
+        const action = winner.enabled ? 'enable' : 'disable';
+        (winner.enabled ? result.toEnable : result.toDisable).push(prompt.identifier);
+        result.triggered.push({
+            id: prompt.identifier, name: prompt.name, action,
+            reason: `Message count (${messageCount}) >= ${winner.reason} (${winner.at})`,
+        });
     }
-
-    const finalActions = new Map();
-    for (const identifier of result.toEnable) finalActions.set(identifier, 'enable');
-    for (const identifier of result.toDisable) finalActions.set(identifier, 'disable');
-
-    result.toEnable = [...finalActions.entries()]
-        .filter(([, action]) => action === 'enable').map(([identifier]) => identifier);
-    result.toDisable = [...finalActions.entries()]
-        .filter(([, action]) => action === 'disable').map(([identifier]) => identifier);
-
-    const seenTriggers = new Set();
-    result.triggered = result.triggered.filter(trigger => {
-        if (finalActions.get(trigger.id) !== trigger.action || seenTriggers.has(trigger.id)) return false;
-        seenTriggers.add(trigger.id);
-        return true;
-    });
-
     return result;
 }
 

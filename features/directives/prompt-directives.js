@@ -23,7 +23,8 @@ export function getAllPromptsWithState() {
         identifier: prompt.identifier,
         name: prompt.name,
         content: metadataContent(prompt),
-        enabled: states.has(prompt.identifier) ? Boolean(states.get(prompt.identifier)) : true,
+        enabled: states.has(prompt.identifier) ? Boolean(states.get(prompt.identifier)) : Boolean(prompt.system_prompt),
+        ordered: states.has(prompt.identifier),
         role: prompt.role,
         system_prompt: prompt.system_prompt,
     }));

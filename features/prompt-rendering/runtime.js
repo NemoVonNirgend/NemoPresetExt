@@ -111,7 +111,7 @@ export function initializePromptRendering() {
         tokenCounts: current.counts?.getStats(),
     }),
         togglePrompt: id => current.actions.togglePrompt(id), whenSettled: () => current.actions.whenSettled(),
-        applyChanges: changes => current.actions.applyChanges(changes),
+        applyChanges: (changes, options) => current.actions.applyChanges(changes, options),
         materializeSearch: ids => current.virtualizer?.materializeSearch(ids),
         clearSearchMaterialization: () => current.virtualizer?.clearSearch(),
         refresh: () => { current.controller?.reset(); void current.virtualizer?.refresh(); current.controller?.redraw(); } });

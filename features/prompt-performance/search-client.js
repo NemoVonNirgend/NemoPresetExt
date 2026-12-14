@@ -6,16 +6,18 @@ export class PromptBodySearch {
         idleMs = 60000,
         timeoutMs = 15000,
         yieldTask = () => new Promise(resolve => setTimeout(resolve, 0)),
-        readContent = async entry => {
+        readContent,
+        readBodies = readContent ? null : undefined,
+        revisionOf = entry => (isGhost(entry) || (entry.nemoPromptBody && entry.content === entry.nemoPromptBody.shell)) ? entry.nemoPromptBody : entry.content,
+    } = {}) {
+        readContent ??= async entry => {
             if ((isGhost(entry) || (entry.nemoPromptBody && entry.content === entry.nemoPromptBody.shell))) {
                 if (!globalThis.NemoColdPrompts) throw new Error('Prompt storage is unavailable. Restore NemoPresetExt before searching stored text.');
                 return globalThis.NemoColdPrompts.readBody(entry);
             }
             return typeof entry.content === 'string' ? entry.content : '';
-        },
-        revisionOf = entry => (isGhost(entry) || (entry.nemoPromptBody && entry.content === entry.nemoPromptBody.shell)) ? entry.nemoPromptBody : entry.content,
-    } = {}) {
-        Object.assign(this, { createWorker, idleMs, timeoutMs, yieldTask, readContent, revisionOf });
+        };
+        Object.assign(this, { createWorker, idleMs, timeoutMs, yieldTask, readContent, readBodies, revisionOf });
         this.worker = null;
         this.pending = new Map();
         this.loaded = new Map();
@@ -81,29 +83,46 @@ export class PromptBodySearch {
                 this.loaded.delete(id);
             }
         }
+        const stored = new Map();
+        const readMany = this.readBodies === undefined ? globalThis.NemoColdPrompts?.readBodies : this.readBodies;
         for (const entry of entries) {
             if (sequence !== this.sequence) return false;
             const id = entry.identifier;
             const revision = this.revisionOf(entry);
             if (this.loaded.has(id) && this.loaded.get(id) === revision) continue;
-            const content = await this.readContent(entry);
-            if (sequence !== this.sequence) return false;
-            if (revision !== this.revisionOf(entry)) throw new Error('Prompt changed while loading search text. Search again.');
-            await this.request({ type: 'begin', id });
-            for (let offset = 0; offset < content.length; offset += 65536) {
-                if (sequence !== this.sequence) return false;
-                const text = content.slice(offset, offset + 65536);
-                await this.request({ type: 'chunk', id, text });
-                this.stats.uploadedChars += text.length;
-                // Bound main-thread cloning work and let typing/rendering proceed.
-                await this.yieldTask();
+            if (readMany && entry.nemoPromptBody && revision === entry.nemoPromptBody) {
+                stored.set(entry, revision);
+            } else {
+                await this.upload(entry, revision, await this.readContent(entry), sequence);
             }
-            if (sequence !== this.sequence) return false;
-            await this.request({ type: 'commit', id });
-            if (sequence !== this.sequence) return false;
-            this.loaded.set(id, revision); // Cold entries retain a small reference, not their source body.
+        }
+        if (stored.size && sequence === this.sequence) {
+            await readMany([...stored.keys()], (entry, content) =>
+                this.upload(entry, stored.get(entry), content, sequence));
         }
         return sequence === this.sequence;
+    }
+    async upload(entry, revision, content, sequence) {
+        const id = entry.identifier;
+        const check = () => {
+            if (sequence !== this.sequence) throw new Error('Search superseded.');
+            if (revision !== this.revisionOf(entry)) throw new Error('Prompt changed while loading search text. Search again.');
+        };
+        check();
+        await this.request({ type: 'begin', id });
+        for (let offset = 0; offset < content.length; offset += 65536) {
+            check();
+            const text = content.slice(offset, offset + 65536);
+            await this.request({ type: 'chunk', id, text });
+            this.stats.uploadedChars += text.length;
+            await this.yieldTask();
+        }
+        check();
+        // Even a superseded commit can replace the worker's previously indexed document.
+        this.loaded.delete(id);
+        await this.request({ type: 'commit', id });
+        check();
+        this.loaded.set(id, revision);
     }
     search(query, entries) {
         const sequence = ++this.sequence;

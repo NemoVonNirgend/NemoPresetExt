@@ -130,7 +130,7 @@ export function createDirectiveFacade(rules, getPrompts = () => []) {
         const source = canonical && metadataContent(canonical) === metadataContent(prompt) ? canonical : prompt;
         return { ...prompt, content: metadata.get(source).projection };
     }
-    return {
+    const facade = {
         index,
         sync,
         parsePromptDirectives(source) { return sync().get(source).directives; },
@@ -158,4 +158,9 @@ export function createDirectiveFacade(rules, getPrompts = () => []) {
             return rules.evaluateMessageTriggers(count, prompts.map(projection));
         },
     };
+    if (rules.validatePromptActivation?.prepareBatch) {
+        facade.validatePromptActivation.prepareBatch = prompts => rules.validatePromptActivation.prepareBatch(
+            prompts, row => rules.parsePromptDirectives(projection(row).content));
+    }
+    return facade;
 }
