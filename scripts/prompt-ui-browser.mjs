@@ -1,5 +1,5 @@
 /** Chromium layout regressions: a pinned native host, actual extension CSS and extracted tray UI. */
-const { nativeCSS, nemoCSS, rowHTML, trayBody, compactBody, controlBody } = globalThis.promptUiFixtures;
+const { nativeCSS, nemoCSS, rowHTML, trayBody, compactBody, controlBody, topLevelConversion, previewMarkup } = globalThis.promptUiFixtures;
 const results = [], measurements = [];
 const assert = (value, message) => { if (!value) throw new Error(message || 'Assertion failed'); };
 const styleOf = element => getComputedStyle(element);
@@ -210,6 +210,51 @@ await test('tray CSS leaves archive card layout independent', async () => {
     const { tray } = addTray(h); tray.classList.add('nemo-tray-compact'); await settle();
     const after = { display: styleOf(archiveCard).display, padding: styleOf(archiveCard).padding, flexDirection: styleOf(archiveCard).flexDirection };
     assert(JSON.stringify(after) === JSON.stringify(current), 'Compacting a category tray changed archive card geometry');
+});
+
+await test('top-level conversion leaves section headers and section members visible in a flat startup list', async () => {
+    const { list } = fixture('classicPlus', 320);
+    for (const [id, title] of [['loose', 'Loose'], ['divider', '=== Section ==='], ['grouped', 'Grouped']]) {
+        const row = nativeRow(title);
+        row.dataset.pmIdentifier = id;
+        list.append(row);
+    }
+    const seen = [];
+    const convert = new Function('topLevelRecords', 'createTopLevelContainer', `
+        const promptManager = {}, getStateManager = () => ({});
+        const TOP_LEVEL_SECTION_ID = '__nemo_top_level__', sectionPromptIdsCache = new Map();
+        const logger = { debug() {} };
+        let topLevelPromptsContainer = null;
+        ${topLevelConversion}
+        return convertTopLevelPrompts();
+    `);
+    const n = convert(() => [{ identifier: 'loose', name: 'Loose' }], (_, records) => seen.push(...records));
+    assert(n === 1 && seen[0]?.identifier === 'loose', 'Startup lost canonical top-level membership');
+    assert([...list.querySelectorAll('.nemo-tray-hidden-prompt')].map(row => row.dataset.pmIdentifier).join() === 'loose',
+        'Startup hid a future section header or member');
+});
+
+await test('a long prompt preview wraps and scrolls inside a narrow dialog', async () => {
+    fixture('modern', 320);
+    const dialog = document.createElement('dialog');
+    dialog.style.width = '270px';
+    const panel = document.createElement('div');
+    new Function('panel', 'name', 'escapeHtml', previewMarkup)(panel, longName, escapeHtml);
+    const content = panel.querySelector('.nemo-preview-content');
+    content.hidden = false;
+    content.textContent = longName.repeat(80);
+    dialog.append(panel);
+    document.body.append(dialog);
+    dialog.showModal();
+    await settle();
+    assert(dialog.matches(':modal'), 'Preview is outside the dialog top layer');
+    inside(content, dialog, 'Preview text');
+    noOverflow(content, 'Preview text');
+    const edit = panel.querySelector('.nemo-preview-edit');
+    assert(styleOf(edit).whiteSpace === 'nowrap', 'Edit wraps inside its button');
+    inside(edit, dialog, 'Preview edit button');
+    assert(content.scrollHeight > content.clientHeight && styleOf(content).overflowY === 'auto', 'Long preview cannot scroll');
+    dialog.close();
 });
 
 // Leave ordinary names/tooltips in card and compact modes for optional visual inspection.

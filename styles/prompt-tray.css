@@ -281,7 +281,7 @@ body[data-nemo-prompt-ui] .nemo-category-tray .nemo-prompt-card-deps {
     gap: 4px;
 }
 
-body[data-nemo-prompt-ui] .nemo-category-tray :is(.nemo-prompt-card-move, .nemo-prompt-card-edit) {
+body[data-nemo-prompt-ui] .nemo-category-tray .nemo-prompt-card-move {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -290,8 +290,20 @@ body[data-nemo-prompt-ui] .nemo-category-tray :is(.nemo-prompt-card-move, .nemo-
     color: var(--nemo-prompt-muted);
 }
 
-body[data-nemo-prompt-ui] .nemo-category-tray :is(.nemo-prompt-card-move, .nemo-prompt-card-edit):hover {
+body[data-nemo-prompt-ui] .nemo-category-tray .nemo-prompt-card-move:hover {
     color: var(--nemo-prompt-accent);
+}
+
+body[data-nemo-prompt-ui] .nemo-category-tray button.nemo-prompt-card-edit {
+    min-width: 30px;
+    min-height: 30px;
+}
+
+@media (pointer: coarse) {
+    body[data-nemo-prompt-ui] .nemo-category-tray button.nemo-prompt-card-edit {
+        min-width: 44px;
+        min-height: 44px;
+    }
 }
 
 body[data-nemo-prompt-ui] .nemo-prompt-card-status {

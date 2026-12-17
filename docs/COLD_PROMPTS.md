@@ -44,7 +44,7 @@ The controller serializes work per prompt-array revision, checks source/referenc
 
 ST's event emitter catches listener exceptions. Failed imports and exports therefore receive a non-enumerable serialization barrier as well as an error. Required-body failures are also guarded at synchronous prompt preparation and final request serialization. Throwing in an event handler alone would not be sufficient.
 
-This uses explicit async import/selection/toggle/edit/search/export boundaries. `getPromptById()` is still synchronous. Third-party code that copies `prompt.content` directly may see a shell and needs the async source API instead. Nemo's Save Prompt archive action is adapted; unexpected synchronous `extractPromptData()` calls on a cold prompt are refused rather than saving a shell as source. Optional tray token hints return no count for a cold body and do not tokenize the shell.
+This uses explicit async import, selection, toggle, edit, search, and export boundaries. `getPromptById()` is still synchronous. Third-party code that copies `prompt.content` directly may see a shell and needs the async source API. Nemo's Save Prompt archive action is adapted, and unexpected synchronous `extractPromptData()` calls on a cold prompt are refused. Tray previews and counts read verified source on demand. Counts are for the raw text in the open tray, before macro expansion. Those reads leave the active prompt bodies in storage.
 
 Metadata comments are retained, including directives placed late in a prompt. The Stage 2 metadata record is invalidated when a body is hydrated or evicted so it cannot retain the previous full-body revision. This is not a new universal comment stripper.
 

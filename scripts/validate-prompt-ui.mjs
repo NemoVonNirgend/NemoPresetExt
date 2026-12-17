@@ -24,6 +24,8 @@ function between(start, end) {
 const trayBody = between("const tray = document.createElement('div');\n    tray.className = `nemo-category-tray", '    // Apply validated colors');
 const compactBody = between('function getSavedCompactSections()', '/**\n * Save a preset');
 const controlBody = between('    // Compact view toggle handler', '    // Save preset handler');
+const topLevelConversion = between('function convertTopLevelPrompts() {', '/**\n * Create the container for top-level prompts');
+const previewMarkup = between("    panel.className = 'nemo-prompt-preview';", '    const popup = new Popup(panel');
 let nemoCSS = await read('../styles.css');
 for (const match of [...nemoCSS.matchAll(/@import url\(['"]([^'"]+)['"]\);/g)]) {
     nemoCSS = nemoCSS.replace(match[0], await read(`../${match[1]}`));
@@ -32,7 +34,7 @@ if (process.env.NEMO_UI_STYLES) nemoCSS = await readFile(process.env.NEMO_UI_STY
 const fixtures = {
     nativeCSS: await read('../tests/fixtures/prompt-ui/native-host.css'),
     rowHTML: await read('../tests/fixtures/prompt-ui/native-prompt-row.html'),
-    nemoCSS, trayBody, compactBody, controlBody,
+    nemoCSS, trayBody, compactBody, controlBody, topLevelConversion, previewMarkup,
 };
 const main = 'data:text/javascript;base64,' + Buffer.from(await read('./prompt-ui-browser.mjs')).toString('base64');
 const directory = await mkdtemp(join(tmpdir(), 'nemo-ui-browser-'));

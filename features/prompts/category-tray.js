@@ -9,14 +9,16 @@ import { metadataContent } from '../cold-prompts/format.js';
 
 import logger from '../../core/logger.js';
 import { parsePromptDirectives, validatePromptActivation, getAllPromptsWithState } from '../directives/prompt-directives.js';
-import { getCachedDirectives, getPromptContentOnDemand } from '../../core/directive-cache.js';
+import { getCachedDirectives } from '../../core/directive-cache.js';
 import { showConflictToast } from '../directives/directive-ui.js';
 import { promptManager } from '../../../../../openai.js';
 import { chat_metadata, saveSettingsDebounced, eventSource, event_types } from '../../../../../../script.js';
 import { extension_settings } from '../../../../../extensions.js';
+import { Popup, POPUP_RESULT, POPUP_TYPE } from '../../../../../popup.js';
 import { NEMO_EXTENSION_NAME, isFeatureEnabled } from '../../core/utils.js';
 import storage from '../../core/storage-migration.js';
 import { getTokenCountAsync } from '../../../../../tokenizers.js';
+import { countTrayPromptBodies, readTrayPromptBody } from './tray-prompt-content.js';
 import {
     TOP_LEVEL_SECTION_ID, movePromptToDirectSectionIndex, movePromptToSectionIndex as movePromptToSectionIndexState,
     movePromptToTopLevel as movePromptToTopLevelState, reorderDirectSectionMembers, reorderSectionMembers,
@@ -43,6 +45,7 @@ let topLevelDropZone = null; // Drop zone for making prompts top-level
 let isOverTopLevelDropZone = false;
 let isDragging = false; // Flag to pause updates during drag
 let currentContextMenu = null; // Track current context menu for cleanup
+let activePromptPreview = null;
 let categoryTrayInitialized = false;
 const categoryTrayTimeouts = new Set();
 let categoryTrayDebounceTimeout = null;
@@ -458,6 +461,7 @@ export function initCategoryTray() {
     // Invalidate cache on preset change
     if (eventSource && event_types) {
         presetChangedHandler = () => {
+            void activePromptPreview?.completeCancelled();
             console.log('[NemoTray] Preset changed - clearing prompt cache and closing trays');
             sectionPromptIdsCache.clear();
 
@@ -591,10 +595,7 @@ export function cleanupCategoryTray() {
     disableTrayMode();
     disableAccordionMode();
     hideContextMenu();
-    document.querySelectorAll('.nemo-prompt-preview-modal').forEach(modal => {
-        modal._escapeCleanup?.();
-        modal.remove();
-    });
+    void activePromptPreview?.completeCancelled();
     sectionPromptIdsCache.clear();
     notifyActiveDropdownStyle();
 }
@@ -607,71 +608,39 @@ let topLevelPromptsContainer = null;
  * This prevents lag from native SillyTavern drag handlers
  */
 function convertTopLevelPrompts() {
-    try {
-        const manager = getStateManager();
-        if (promptManager && manager) {
-            const canonical = topLevelRecords(promptManager, manager).map(record => ({ ...record }));
-            sectionPromptIdsCache.set(TOP_LEVEL_SECTION_ID, canonical);
-            if (topLevelPromptsContainer) topLevelPromptsContainer._nemoPromptIds = canonical;
-        }
-    } catch (error) {
-        console.warn('[NemoTray] Could not read canonical top-level prompt state:', error);
-    }
-
-    // Skip if container already exists and is in DOM
-    if (topLevelPromptsContainer && document.contains(topLevelPromptsContainer)) {
-        return 0;
-    }
-
     const promptList = document.querySelector('#completion_prompt_manager_list');
-    if (!promptList) return 0;
+    const manager = getStateManager();
+    if (!promptList || !promptManager || !manager) return 0;
 
-    // Find all top-level prompts (direct children of prompt list, not in sections)
-    // Exclude any that are inside our created container
-    const topLevelPrompts = promptList.querySelectorAll(':scope > li.completion_prompt_manager_prompt:not(.nemo-tray-hidden-prompt)');
-
-    if (topLevelPrompts.length === 0 && !sectionPromptIdsCache.has(TOP_LEVEL_SECTION_ID)) {
+    let records;
+    try { records = topLevelRecords(promptManager, manager); }
+    catch (error) {
+        // During startup a flat native list can also contain every divider
+        // and section child. Wait for native order rather than hiding that list.
+        logger.debug('Top-level prompt order is not ready:', error);
         return 0;
     }
-
-    // Don't re-process if we already have cached data and no new prompts
-    if (topLevelPrompts.length === 0 && topLevelPromptsContainer) {
-        return 0;
+    sectionPromptIdsCache.set(TOP_LEVEL_SECTION_ID, records);
+    const identifiers = new Set(records.map(record => record.identifier));
+    for (const row of promptList.querySelectorAll(':scope > li.completion_prompt_manager_prompt')) {
+        row.classList.toggle('nemo-tray-hidden-prompt', identifiers.has(row.dataset.pmIdentifier));
     }
 
-    console.log('[NemoTray] Found top-level prompts:', topLevelPrompts.length);
-
-    // Check for cached data
-    let topLevelPromptIds = sectionPromptIdsCache.get(TOP_LEVEL_SECTION_ID);
-
-    if (topLevelPromptIds && topLevelPromptIds.length === topLevelPrompts.length) {
-        // Use cache (hide DOM elements if present)
-        topLevelPrompts.forEach(el => el.classList.add('nemo-tray-hidden-prompt'));
-    } else if (topLevelPrompts.length > 0) {
-        // Extract and hide top-level prompts
-        topLevelPromptIds = [];
-        topLevelPrompts.forEach(el => {
-            const identifier = el.getAttribute('data-pm-identifier');
-            const nameEl = el.querySelector('.completion_prompt_manager_prompt_name a');
-            const name = nameEl?.textContent?.trim() || identifier;
-            if (identifier) {
-                topLevelPromptIds.push({ identifier, name });
-            }
-            // Hide the prompt
-            el.classList.add('nemo-tray-hidden-prompt');
-        });
-
-        // Cache the data
-        sectionPromptIdsCache.set(TOP_LEVEL_SECTION_ID, topLevelPromptIds);
-        console.log('[NemoTray] Cached', topLevelPromptIds.length, 'top-level prompt IDs');
+    if (topLevelPromptsContainer?.parentElement === promptList) {
+        if (!records.length) {
+            closeTray(topLevelPromptsContainer);
+            topLevelPromptsContainer.remove();
+            topLevelPromptsContainer = null;
+        } else {
+            topLevelPromptsContainer._nemoPromptIds = records;
+            topLevelPromptsContainer.querySelector('.nemo-section-count').textContent = `(${records.length})`;
+            updateSectionProgressFromStoredIds(topLevelPromptsContainer);
+        }
+    } else if (records.length) {
+        createTopLevelContainer(promptList, records);
     }
 
-    // Create or update the top-level container if we have prompts
-    if (topLevelPromptIds && topLevelPromptIds.length > 0) {
-        createTopLevelContainer(promptList, topLevelPromptIds);
-    }
-
-    return topLevelPromptIds?.length || 0;
+    return records.length;
 }
 
 /**
@@ -1541,14 +1510,14 @@ function openTray(section) {
                             <span class="nemo-prompt-card-move" title="Move to another section">
                                 <i class="fa-solid fa-folder-arrow-down fa-xs"></i>
                             </span>
-                            <span class="nemo-prompt-card-edit" title="Preview content">
-                                <i class="fa-solid fa-eye fa-xs"></i>
-                            </span>
+                            <button type="button" class="nemo-prompt-card-action nemo-prompt-card-edit" aria-label="Preview content" title="Preview content">
+                                <i class="fa-solid fa-eye" aria-hidden="true"></i>
+                            </button>
                             <span class="nemo-prompt-card-status">${p.isEnabled ? '✓' : ''}</span>
                         </div>
                     </div>
                     <div class="nemo-prompt-card-meta">
-                        <span class="nemo-prompt-card-tokens" title="Token count">
+                        <span class="nemo-prompt-card-tokens" title="Counting prompt text tokens">
                             <i class="fa-solid fa-coins fa-xs"></i>
                             <span class="nemo-token-value">...</span>
                         </span>
@@ -2007,7 +1976,7 @@ function openTray(section) {
                 const identifier = card.dataset.identifier;
                 const prompt = prompts.find(p => p.identifier === identifier);
                 if (prompt) {
-                    showPromptPreview(identifier, prompt.name);
+                    void showPromptPreview(identifier, prompt.name);
                 }
             });
         }
@@ -2042,23 +2011,14 @@ function openTray(section) {
             }
         });
 
-        // Load token count asynchronously
-        const tokenSpan = card.querySelector('.nemo-token-value');
-        if (tokenSpan) {
-            const identifier = card.dataset.identifier;
-            loadPromptTokenCount(identifier).then(count => {
-                if (tokenSpan && document.body.contains(tokenSpan)) {
-                    tokenSpan.textContent = count !== null ? count.toLocaleString() : '?';
-                }
-            });
-        }
     });
 
     // Keyboard navigation handler
     // Uses capture phase and stopImmediatePropagation to prevent ST swipe handlers
     const keyHandler = (e) => {
-        // Only handle if tray is still in DOM and focused
-        if (!document.body.contains(tray)) return;
+        // Leave popup controls and focused buttons to their native handlers.
+        if (!tray.contains(document.activeElement)
+            || e.target.closest?.('button, input, select, textarea, [contenteditable]')) return;
 
         const cards = tray.querySelectorAll('.nemo-prompt-card');
         const grid = tray.querySelector('.nemo-tray-grid');
@@ -2131,6 +2091,7 @@ function openTray(section) {
 
     // Store reference to associated tray on section
     section._nemoCategoryTray = tray;
+    void updateTrayTokenCounts(section, tray);
 
     // Mark section as having open tray
     section.classList.add('nemo-tray-open');
@@ -2153,7 +2114,8 @@ function openTray(section) {
         const clickedOnAnotherSection = e.target.closest('.nemo-tray-section');
 
         // Don't close if clicked in this tray, on this section, or on any other tray/section
-        if (!clickedInTray && !clickedOnSection && !clickedOnAnotherTray && !clickedOnAnotherSection) {
+        const clickedInPreview = e.target.closest('.popup:has(.nemo-prompt-preview)');
+        if (!clickedInTray && !clickedOnSection && !clickedOnAnotherTray && !clickedOnAnotherSection && !clickedInPreview) {
             closeTray(section);
         }
     };
@@ -2618,38 +2580,38 @@ function showPromptMoveContextMenu(e, promptData, fromSection, fromTray, card) {
     menu._escapeCleanup = addCategoryTrayDocumentListener('keydown', escHandler);
 }
 
-// Cache for token counts to avoid repeated calculations
-const tokenCountCache = new Map();
-
-/**
- * Load token count for a prompt asynchronously
- * @param {string} identifier - Prompt identifier
- * @returns {Promise<number|null>} Token count or null if failed
- */
-async function loadPromptTokenCount(identifier) {
-    // Check cache first
-    if (tokenCountCache.has(identifier)) {
-        return tokenCountCache.get(identifier);
-    }
-
-    try {
-        // Get prompt content
-        const content = getPromptContentOnDemand(identifier);
-        if (!content) {
-            return null;
+async function updateTrayTokenCounts(section, tray) {
+    const settings = promptManager?.serviceSettings;
+    const promptList = settings?.prompts;
+    const presetName = settings?.preset_settings_openai;
+    const byId = new Map((promptList ?? []).map(prompt => [prompt.identifier, prompt]));
+    const targets = new Map();
+    for (const card of tray.querySelectorAll('.nemo-prompt-card')) {
+        const source = byId.get(card.dataset.identifier);
+        const value = card.querySelector('.nemo-token-value');
+        if (!source) {
+            value.textContent = '—';
+            value.parentElement.title = 'Prompt is no longer in this preset';
+            continue;
         }
-
-        // Get token count
-        const count = await getTokenCountAsync(content);
-
-        // Cache the result
-        tokenCountCache.set(identifier, count);
-
-        return count;
-    } catch (error) {
-        console.warn('[NemoTray] Failed to get token count for:', identifier, error);
-        return null;
+        // Keep the source revision that this count refers to, even if the
+        // same prompt object is edited while a pack or tokenizer is pending.
+        targets.set({ ...source }, { value, source });
     }
+
+    await countTrayPromptBodies(targets.keys(), {
+        tokenize: getTokenCountAsync,
+        isCurrent: () => section._nemoCategoryTray === tray
+            && promptManager?.serviceSettings?.prompts === promptList
+            && settings?.preset_settings_openai === presetName,
+        onCount(prompt, tokens, error) {
+            const { value, source } = targets.get(prompt);
+            const changed = source.content !== prompt.content || source.nemoPromptBody !== prompt.nemoPromptBody;
+            value.textContent = tokens === null || changed ? '—' : tokens.toLocaleString();
+            value.parentElement.title = changed ? 'Prompt changed. Reopen this tray to recount.'
+                : error ? `Token count unavailable. ${error.message}` : 'Prompt text tokens before macro expansion';
+        },
+    });
 }
 
 /**
@@ -2691,18 +2653,7 @@ function handleAutoResolution(issues, promptId) {
     }
 }
 
-/**
- * Show a preview modal for a prompt with resolved variables
- */
-function showPromptPreview(identifier, name) {
-    // Get prompt content on-demand (only fetched when preview is opened)
-    const content = getPromptContentOnDemand(identifier);
-
-    if (!content) {
-        logger.warn(`No content found for prompt: ${identifier}`);
-        return;
-    }
-
+function renderPreviewText(content) {
     // Get chat variables directly from chat_metadata
     const chatVariables = chat_metadata?.variables || {};
 
@@ -2745,106 +2696,80 @@ function showPromptPreview(identifier, name) {
     }
     finalContent += escapeHtml(content.slice(lastIndex));
 
-    // Remove existing preview modal if any
-    const existingPreview = document.querySelector('.nemo-prompt-preview-modal');
-    existingPreview?._escapeCleanup?.();
-    existingPreview?.remove();
+    return finalContent.replace(/\n/g, '<br>');
+}
 
-    // Create modal
-    const modal = document.createElement('div');
-    modal.className = 'nemo-prompt-preview-modal';
-    modal.innerHTML = `
-        <div class="nemo-preview-backdrop"></div>
-        <div class="nemo-preview-container">
-            <div class="nemo-preview-header">
-                <span class="nemo-preview-title">${escapeHtml(name)}</span>
-                <div class="nemo-preview-header-actions">
-                    <button class="nemo-preview-edit-btn" title="Edit in Prompt Manager">
-                        <i class="fa-solid fa-pencil"></i> Edit
-                    </button>
-                    <button class="nemo-preview-close" title="Close">&times;</button>
-                </div>
-            </div>
-            <div class="nemo-preview-legend">
-                <span class="nemo-legend-item"><span class="nemo-var-resolved-sample"></span> Resolved Variable (read-only)</span>
-                <span class="nemo-legend-item"><span class="nemo-macro-unresolved-sample"></span> Unresolved Macro</span>
-            </div>
-            <div class="nemo-preview-content">${finalContent.replace(/\n/g, '<br>')}</div>
-            <div class="nemo-preview-footer">
-                <span class="nemo-preview-hint">Variables shown are current values from chat context. They cannot be edited here.</span>
-            </div>
+/**
+ * Open a native popup immediately so file reads can show progress or errors.
+ * Preview never hydrates a stored body into the active preset.
+ */
+async function showPromptPreview(identifier, name) {
+    void activePromptPreview?.completeCancelled();
+
+    const manager = promptManager;
+    const prompts = manager?.serviceSettings?.prompts;
+    const preset = manager?.serviceSettings?.preset_settings_openai;
+    const prompt = manager?.getPromptById(identifier);
+    const isCurrent = () => promptManager === manager && manager?.serviceSettings?.prompts === prompts
+        && manager?.serviceSettings?.preset_settings_openai === preset
+        && manager?.getPromptById(identifier) === prompt;
+
+    const panel = document.createElement('div');
+    panel.className = 'nemo-prompt-preview';
+    panel.innerHTML = `
+        <div class="nemo-preview-heading">
+            <h3>${escapeHtml(name)}</h3>
+            <button type="button" class="menu_button nemo-preview-edit" disabled>
+                <i class="fa-solid fa-pencil" aria-hidden="true"></i> Edit
+            </button>
         </div>
+        <p class="nemo-preview-status" role="status">Loading prompt text…</p>
+        <div class="nemo-preview-legend" hidden>
+            <span class="nemo-var-resolved">Resolved variable</span>
+            <span class="nemo-macro-unresolved">Unresolved macro</span>
+        </div>
+        <div class="nemo-preview-content" tabindex="0" role="region" aria-label="Prompt text" hidden></div>
     `;
 
-    const closePreview = () => {
-        modal._escapeCleanup?.();
-        modal.remove();
-    };
-
-    // Close handlers
-    modal.querySelector('.nemo-preview-close').addEventListener('click', (e) => {
-        e.stopPropagation();
-        closePreview();
+    const popup = new Popup(panel, POPUP_TYPE.DISPLAY, '', {
+        wide: true, leftAlign: true, allowVerticalScrolling: true,
+        onClosing() {
+            if (activePromptPreview === popup) activePromptPreview = null;
+            return true;
+        },
     });
-    modal.querySelector('.nemo-preview-backdrop').addEventListener('click', (e) => {
-        e.stopPropagation();
-        closePreview();
-    });
-
-    // Stop propagation of all interaction events from the container to prevent accidental closes
-    ['click', 'mousedown', 'mouseup', 'pointerdown', 'pointerup', 'touchstart', 'touchend'].forEach(eventType => {
-        modal.querySelector('.nemo-preview-container').addEventListener(eventType, (e) => {
-            e.stopPropagation();
-        });
-    });
-
-    // Edit button - directly open the prompt manager editor
-    modal.querySelector('.nemo-preview-edit-btn').addEventListener('click', (e) => {
-        e.stopPropagation(); // Prevent bubbling up to background elements
-        closePreview();
-
-        // Directly call promptManager methods to open the editor
-        try {
-            if (promptManager) {
-                // Clear any existing forms
-                if (typeof promptManager.clearEditForm === 'function') {
-                    promptManager.clearEditForm();
-                }
-                if (typeof promptManager.clearInspectForm === 'function') {
-                    promptManager.clearInspectForm();
-                }
-
-                // Get the prompt by identifier
-                const prompt = promptManager.getPromptById(identifier);
-                if (prompt) {
-                    // Load prompt into edit form and show popup
-                    promptManager.loadPromptIntoEditForm(prompt);
-                    promptManager.showPopup();
-                    logger.info(`Opened editor for prompt: ${identifier}`);
-                } else {
-                    logger.warn(`Prompt not found: ${identifier}`);
-                    alert(`Could not find prompt: ${name}. Please use the main Prompt Manager to edit.`);
-                }
-            } else {
-                logger.warn('promptManager not available');
-                alert(`Prompt Manager not available. Please use the main Prompt Manager to edit.`);
-            }
-        } catch (e) {
-            logger.error('Failed to open prompt editor:', e);
-            alert(`Could not open editor for prompt: ${name}. Please use the main Prompt Manager to edit.`);
+    activePromptPreview = popup;
+    const closed = popup.show();
+    const status = panel.querySelector('.nemo-preview-status');
+    const edit = panel.querySelector('.nemo-preview-edit');
+    edit.addEventListener('click', () => { void popup.completeAffirmative(); });
+    try {
+        const content = await readTrayPromptBody(prompt);
+        if (activePromptPreview === popup && isCurrent()) {
+            status.hidden = true;
+            const preview = panel.querySelector('.nemo-preview-content');
+            preview.innerHTML = content ? renderPreviewText(content) : 'This prompt is empty.';
+            preview.hidden = false;
+            panel.querySelector('.nemo-preview-legend').hidden = !content;
+            edit.disabled = false;
         }
-    });
-
-    // ESC to close
-    const escHandler = (e) => {
-        if (e.key === 'Escape') {
-            closePreview();
+    } catch (error) {
+        if (activePromptPreview === popup && isCurrent()) {
+            status.textContent = `Could not load prompt text. ${error.message}`;
         }
-    };
-    modal._escapeCleanup = addCategoryTrayDocumentListener('keydown', escHandler);
+    }
 
-    document.body.appendChild(modal);
-    logger.info(`Showing preview for prompt: ${name}`);
+    if (await closed !== POPUP_RESULT.AFFIRMATIVE || !prompt || !isCurrent()) return;
+    try {
+        manager.clearEditForm?.();
+        manager.clearInspectForm?.();
+        const loading = manager.loadPromptIntoEditForm(prompt);
+        manager.showPopup();
+        await loading;
+    } catch (error) {
+        logger.error('Could not open the prompt editor:', error);
+        globalThis.toastr?.error?.(error.message, 'Nemo prompt editor');
+    }
 }
 
 /**
