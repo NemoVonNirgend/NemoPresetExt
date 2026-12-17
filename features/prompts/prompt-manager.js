@@ -1358,6 +1358,7 @@ export const NemoPresetManager = {
         const dividerInfo = this.getDividerInfo(item, true);
 
         if (dividerInfo.isDivider) {
+            item.classList.remove('nemo-tray-hidden-prompt');
             item.classList.add('nemo-header-item');
             item.draggable = false;
 

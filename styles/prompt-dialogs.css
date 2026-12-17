@@ -93,3 +93,70 @@ body[data-nemo-prompt-ui] .nemo-archive-main {
     overflow: auto;
     padding: 16px;
 }
+body[data-nemo-prompt-ui] .nemo-prompt-preview {
+    min-width: 0;
+    color: var(--nemo-prompt-text);
+    text-align: left;
+    overflow-wrap: anywhere;
+}
+
+body[data-nemo-prompt-ui] .nemo-preview-heading {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+body[data-nemo-prompt-ui] .nemo-preview-heading h3 {
+    flex: 1 1 12ch;
+    min-width: 0;
+    margin: 0;
+}
+
+body[data-nemo-prompt-ui] .nemo-preview-heading .nemo-preview-edit {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 6px;
+    width: auto;
+    min-width: max-content;
+    padding-inline: 10px;
+    white-space: nowrap;
+}
+
+body[data-nemo-prompt-ui] .nemo-preview-legend:not([hidden]) {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-block: 10px;
+    font-size: 0.85em;
+}
+
+body[data-nemo-prompt-ui] .nemo-preview-content {
+    max-height: min(58dvh, 36rem);
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding: 12px;
+    border: 1px solid var(--nemo-prompt-border);
+    border-radius: 6px;
+    background: var(--nemo-prompt-bg-secondary);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+body[data-nemo-prompt-ui] .nemo-prompt-preview .nemo-var-resolved,
+body[data-nemo-prompt-ui] .nemo-prompt-preview .nemo-macro-unresolved {
+    padding-inline: 3px;
+    border-radius: 3px;
+}
+
+body[data-nemo-prompt-ui] .nemo-prompt-preview .nemo-var-resolved {
+    background: color-mix(in srgb, var(--nemo-prompt-accent) 18%, transparent);
+    color: var(--nemo-prompt-accent);
+}
+
+body[data-nemo-prompt-ui] .nemo-prompt-preview :is(.nemo-macro-unresolved, .nemo-var-unset) {
+    background: color-mix(in srgb, var(--nemo-prompt-muted) 20%, transparent);
+    color: var(--nemo-prompt-muted);
+}

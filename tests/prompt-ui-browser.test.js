@@ -18,7 +18,7 @@ test('Chromium prompt UI suite (production styles and tray markup, pinned native
     });
     const report = JSON.parse(stdout);
     assert.equal(report.failed, 0);
-    assert.equal(report.tests, 34);
+    assert.equal(report.tests, 36);
     assert.equal(report.liveSillyTavern, false);
     assert.deepEqual(report.panelWidths, [260, 320, 400]);
     assert.equal(report.viewportWidth, 1440);

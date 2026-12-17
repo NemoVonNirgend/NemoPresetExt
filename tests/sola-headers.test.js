@@ -9,7 +9,12 @@ class Element {
     constructor(tag) {
         this.tag = tag; this.children = []; this.dataset = {}; this.textContent = '';
         const classes = new Set();
-        this.classList = { add: value => classes.add(value), toggle: (value, on) => on ? classes.add(value) : classes.delete(value) };
+        this.classList = {
+            add: value => classes.add(value),
+            remove: value => classes.delete(value),
+            contains: value => classes.has(value),
+            toggle: (value, on) => on ? classes.add(value) : classes.delete(value),
+        };
     }
     appendChild(child) {
         if (child.parent) child.parent.children.splice(child.parent.children.indexOf(child), 1);
@@ -51,11 +56,13 @@ for (const preset of ['sola-v3-flame', 'sola-kindling-v1']) {
     for (const profile of fixture.profiles) test(`${preset} ${profile.character_id}: DOM builder preserves section membership and complete row order`, () => {
         const container = new Element('root'), organization = {};
         const items = profile.rows.map(rowElement);
+        items.forEach(item => item.classList.add('nemo-tray-hidden-prompt'));
         for (const item of items) manager.processSingleItem(item, container, new Map(), organization);
         items.forEach((item, i) => {
             const row = profile.rows[i];
             if (fixture.headerIds.includes(row.identifier)) {
                 assert.equal(item.parent.tag, 'summary');
+                assert.equal(item.classList.contains('nemo-tray-hidden-prompt'), false);
                 assert.equal(item.parent.parent.parent, container);
                 assert.equal(manager.getDividerInfo(item, true).originalText, row.name);
             } else if (row.expectedParent) {
