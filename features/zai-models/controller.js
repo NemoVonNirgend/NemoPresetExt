@@ -1,13 +1,13 @@
 import { createModelPicker } from '../model-picker/controller.js';
 
-const models = ['glm-5.4', 'glm-5.3'];
-const providers = [{ selector: '#model_zai_select', setting: 'zai_model' }];
+const models = ['glm-5.4', 'glm-5.3', 'glm-5.3-flash', 'glm-5.3-flashx'];
+const providers = [{ selector: '#model_zai_select', setting: 'zai_model', modelIds: models }];
 
 export function createZaiPicker(options) {
-    return createModelPicker(options, providers, models);
+    return createModelPicker(options, providers);
 }
 
-// Both models require thinking. Only the Custom backend forwards arbitrary
+// These models require thinking. Only the Custom backend forwards arbitrary
 // request parameters, and ST normalizes Maximum to High before this event.
 export function applyZaiThinking(request, effort, yaml) {
     if (!models.includes(request?.model)) return;

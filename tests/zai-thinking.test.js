@@ -7,8 +7,8 @@ const custom = {
     custom_include_body: '{"thinking":{"type":"disabled","clear_thinking":true},"foo":42,"reasoning_effort":"low"}',
 };
 
-test('native Z.ai requests always enable thinking for the two new models', () => {
-    for (const model of ['glm-5.3', 'glm-5.4']) {
+test('native Z.ai requests always enable thinking for every managed model', () => {
+    for (const model of ['glm-5.3', 'glm-5.4', 'glm-5.3-flash', 'glm-5.3-flashx']) {
         const request = { model, chat_completion_source: 'zai', include_reasoning: false };
         applyZaiThinking(request, 'max', JSON);
         assert.equal(request.include_reasoning, true);

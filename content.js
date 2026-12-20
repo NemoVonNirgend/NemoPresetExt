@@ -23,6 +23,7 @@ import { initializeLorebookSpacing, cleanupLorebookSpacing } from './features/lo
 import { initializeFinalUserRole, cleanupFinalUserRole } from './features/final-user-role/runtime.js';
 import { initializeReSwipe, cleanupReSwipe } from './features/reswipe/runtime.js';
 import { buildPresetIndex } from './features/preset-index/discovery.js';
+import { initializeProviderModels, cleanupProviderModels } from './features/provider-models/runtime.js';
 import { initializeZaiModels, cleanupZaiModels } from './features/zai-models/runtime.js';
 import { initializeGeminiModels, cleanupGeminiModels } from './features/gemini-models/runtime.js';
 import { initializeResponseTokens, cleanupResponseTokens } from './features/response-tokens/runtime.js';
@@ -89,6 +90,7 @@ export async function cleanupExtension() {
         cleanupPromptTools();
         cleanupLorebookSpacing();
         cleanupFinalUserRole();
+        cleanupProviderModels();
         cleanupGeminiModels();
         cleanupZaiModels();
         cleanupResponseTokens();
@@ -120,6 +122,7 @@ export async function initializeExtension() {
         initializeChatHistoryScrolling();
         initializeNemoStart();
         initializeGeminiModels();
+        initializeProviderModels();
         initializeZaiModels();
         validateDividerPatterns();
         initializeLorebookSpacing();
