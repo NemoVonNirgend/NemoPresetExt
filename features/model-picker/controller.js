@@ -48,7 +48,7 @@ export function createModelPicker({
     }
 
     function syncSelectors(settings, startupSettings) {
-        for (const { selector, setting, modelIds } of providers) {
+        for (const { selector, setting, modelIds, fallbackForDisabledOptions } of providers) {
             const select = document.querySelector(selector);
             const previousBinding = bindings.get(selector);
             if (previousBinding?.select !== select) {
@@ -58,22 +58,30 @@ export function createModelPicker({
             if (!select) continue;
 
             const previousValue = select.value;
+            const options = [...select.options];
+            const isAvailable = option => !fallbackForDisabledOptions || option.matches(':enabled');
+            const previousNativeOption = previousBinding?.selectedNativeOption;
+            // SillyTavern can select its default when a Vertex auth mode switch
+            // disables the selected native option. Retain it via our fallback.
+            const disabledSelection = previousNativeOption && options.includes(previousNativeOption)
+                && !isAvailable(previousNativeOption) ? previousNativeOption.value : null;
             const startupModel = startupSettings?.[setting];
             // On boot the host can substitute its default before this extension
             // loads. Recover the saved choice if its option was missing.
             const missingStartupModel = modelIds.includes(startupModel)
-                && ![...select.options].some(option => option.value === startupModel);
+                && !options.some(option => option.value === startupModel && isAvailable(option));
             let group = [...select.children].find(child => ownedGroups.has(child));
             for (const model of modelIds) {
-                const matches = [...select.options].filter(option => option.value === model);
-                const external = matches.some(option => !ownedOptions.has(option));
+                const matches = options.filter(option => option.value === model);
+                const external = matches.some(option => !ownedOptions.has(option) && isAvailable(option));
+                const owned = matches.filter(option => ownedOptions.has(option));
                 // A later native update or CustomModels load supersedes our option.
                 if (external) {
-                    for (const option of matches.filter(option => ownedOptions.has(option))) {
+                    for (const option of owned) {
                         option.remove();
                         ownedOptions.delete(option);
                     }
-                } else if (matches.length === 0) {
+                } else if (owned.length === 0) {
                     if (!group) {
                         group = document.createElement('optgroup');
                         group.label = 'Nemo Models';
@@ -95,13 +103,14 @@ export function createModelPicker({
             const savedModel = settings?.[setting];
             // A list rebuild can .val(savedModel).trigger('change') before our
             // observer restores the options. The host may save an empty model.
-            // Recover only a blank choice; a newer non-empty setting always wins.
+            // Outside startup and auth mode changes, recover only a blank choice.
             const fallback = modelIds.includes(previousValue) ? previousValue : lastModels.get(selector);
             const restoreModel = missingStartupModel ? startupModel
-                : modelIds.includes(savedModel) ? savedModel
-                : !savedModel && modelIds.includes(fallback) ? fallback : null;
+                : disabledSelection ?? (modelIds.includes(savedModel) ? savedModel
+                    : !savedModel && modelIds.includes(fallback) ? fallback : null);
             const value = restoreModel ?? previousValue;
-            if (select.value !== value) select.value = value;
+            const selectedOption = fallbackForDisabledOptions ? select.selectedOptions[0] : null;
+            if (select.value !== value || (selectedOption && !isAvailable(selectedOption))) select.value = value;
             // Remember native choices too, so switching away releases the old
             // managed model instead of resurrecting it on a later blank field.
             if (savedModel || value) lastModels.set(selector, restoreModel ?? (savedModel || value));
@@ -109,8 +118,15 @@ export function createModelPicker({
 
             if (!bindings.has(selector)) {
                 const observer = Observer ? new Observer(() => refresh()) : null;
-                observer?.observe(select, { childList: true, subtree: true });
+                const observeOptions = { childList: true, subtree: true };
+                if (fallbackForDisabledOptions) observeOptions.attributeFilter = ['disabled'];
+                observer?.observe(select, observeOptions);
                 bindings.set(selector, { select, observer });
+            }
+            if (fallbackForDisabledOptions) {
+                const option = select.selectedOptions[0];
+                bindings.get(selector).selectedNativeOption = modelIds.includes(option?.value)
+                    && !ownedOptions.has(option) && isAvailable(option) ? option : null;
             }
         }
     }

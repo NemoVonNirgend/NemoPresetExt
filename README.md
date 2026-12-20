@@ -2,7 +2,7 @@
 
 NemoPresetExt is the complete Nemo prompt workstation for SillyTavern. It combines prompt organization, preset and character navigation, reasoning capture, prompt directives, custom dividers, NemoEngine installation, and Nemo Hub in one extension.
 
-**Version:** 6.0.29-beta.16
+**Version:** 6.0.29-beta.17
 
 **Homepage:** https://github.com/NemoVonNirgend/NemoPresetExt
 
@@ -21,6 +21,10 @@ NemoStart is enabled by default. Toggle it in **Extensions → NemoPresetExt →
 ### Scroll to load older messages
 
 In **Extensions → NemoPresetExt → Chat history**, enable **Load older messages as you scroll up**. SillyTavern opens the chat with the number of rows set in **# Messages to Load** and renders older messages in batches as you reach the top. **Show more messages** stays available. The setting is off by default and applies immediately. A **# Messages to Load** value of 0 displays the entire chat as usual.
+
+### 6.0.29 beta.17 · Gemini in Vertex AI Express
+
+Carbon, Neon, Hydrogen, and Helium appear under **Nemo Models** in **Vertex AI → Express Mode (API Key)** when SillyTavern hides its Full-only options. Full mode uses the native entries when available. The selected model carries over when switching authentication modes.
 
 ### 6.0.29 beta.16 · More chat models
 

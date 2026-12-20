@@ -11,8 +11,14 @@ class Element {
     children = [];
     parentElement = null;
     selected = null;
+    disabled = false;
     constructor(tagName) { this.tagName = tagName; }
     get options() { return this.children.flatMap(child => child.tagName === 'option' ? [child] : child.options); }
+    get selectedOptions() { return this.options.filter(option => option === this.selected); }
+    matches(selector) {
+        assert.equal(selector, ':enabled');
+        return !this.disabled && !(this.parentElement?.tagName === 'optgroup' && this.parentElement.disabled);
+    }
     get value() {
         if (this.tagName === 'option') return this.optionValue;
         if (this.selected === null) return '';
@@ -57,7 +63,7 @@ function fixture(settings = {}, { memory = {}, startupSettings = settings } = {}
     }
     class Observer {
         constructor(callback) { this.callback = callback; observers.push(this); }
-        observe(select) { this.select = select; this.connected = true; }
+        observe(select, options) { this.select = select; this.options = options; this.connected = true; }
         disconnect() { this.connected = false; }
     }
     function notifyChange(select) {
@@ -445,4 +451,63 @@ test('other providers get their own model IDs and recover a missing saved model 
         const select = h.selects.get(`#model_${provider}_select`);
         assert.deepEqual(select.options.map(option => option.value), [original]);
     }
+});
+
+test('Vertex can select the same models through the native or fallback options as auth mode changes', () => {
+    const model = 'gemini-helium';
+    const h = fixture({ vertexai_model: model });
+    const select = h.selects.get('#model_vertexai_select');
+    const full = new Element('optgroup');
+    const native = h.addOption(full, model);
+    select.append(full);
+    select.value = model;
+    const runtime = h.start();
+    const observer = h.observers.find(observer => observer.select === select);
+    assert.deepEqual(observer.options.attributeFilter, ['disabled']);
+    assert.deepEqual(select.options.filter(option => option.value === model), [native]);
+
+    // The host disables its Full-only group and selects its default before
+    // sending a model change event.
+    full.disabled = true;
+    select.value = 'gemini-2.5-pro';
+    h.notifyChange(select);
+    const [express] = select.options.filter(option => option.value === model && option.matches(':enabled'));
+    assert.ok(express);
+    assert.equal(express.parentElement.label, 'Nemo Models');
+    assert.equal(h.settings.vertexai_model, model);
+    assert.equal(select.selectedOptions[0], express);
+
+    // Changing to Full may only change the native group's disabled attribute.
+    full.disabled = false;
+    observer.callback();
+    assert.deepEqual(select.options.filter(option => option.value === model), [native]);
+    assert.equal(select.selectedOptions[0], native);
+    assert.equal(h.settings.vertexai_model, model);
+
+    // An intentional switch to a model in both modes must stay selected.
+    select.value = 'gemini-2.5-pro';
+    h.notifyChange(select);
+    full.disabled = true;
+    observer.callback();
+    assert.equal(h.settings.vertexai_model, 'gemini-2.5-pro');
+    assert.equal(select.value, 'gemini-2.5-pro');
+    runtime.dispose();
+    assert.deepEqual(select.options.filter(option => option.value === model), [native]);
+    assert.equal(full.disabled, true);
+});
+
+test('Vertex Express restores a saved Gemini ID over the host fallback on startup', () => {
+    const model = 'gemini-4-carbon';
+    const h = fixture({ vertexai_model: 'gemini-2.5-pro' }, { startupSettings: { vertexai_model: model } });
+    const select = h.selects.get('#model_vertexai_select');
+    const full = new Element('optgroup');
+    full.disabled = true;
+    h.addOption(full, model);
+    select.append(full);
+    const runtime = h.start();
+    assert.equal(h.settings.vertexai_model, model);
+    assert.equal(select.selectedOptions[0].value, model);
+    assert.equal(select.selectedOptions[0].matches(':enabled'), true);
+    assert.equal(h.changes.length, 1);
+    runtime.dispose();
 });
