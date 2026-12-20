@@ -79,7 +79,7 @@ function fixture(settings = {}, { memory = {}, startupSettings = settings } = {}
     return { selects, events, types, changes, observers, settings, addOption, start, notifyChange, memory, memoryWrites };
 }
 
-const modelIds = ['gemini-4-carbon', 'gemini-4-argon', 'gemini-4-hydrogen', 'gemini-4-neon', 'gemini-3.8-flash'];
+const modelIds = ['gemini-helium', 'gemini-4-carbon', 'gemini-4-argon', 'gemini-4-hydrogen', 'gemini-4-neon', 'gemini-3.8-flash'];
 
 test('both providers gain all managed model IDs without changing an existing selection', () => {
     const h = fixture({ google_model: 'gemini-2.5-pro', vertexai_model: 'gemini-2.5-pro' });
@@ -385,7 +385,64 @@ test('Z.ai picker recovers a saved selection and preserves native options on cle
     });
     h.events.emit(h.types.APP_READY);
     assert.equal(h.settings.zai_model, 'glm-5.4');
-    assert.deepEqual(select.options.map(o => o.value), ['glm-5.4', 'glm-5.3']);
+    assert.deepEqual(select.options.map(o => o.value), ['glm-5.4', 'glm-5.3-flash', 'glm-5.3-flashx', 'glm-5.3']);
     picker.dispose();
     assert.deepEqual(select.options, [native]);
+});
+
+test('other providers get their own model IDs and recover a missing saved model over a boot fallback', async () => {
+    const { createProviderModelsPicker } = await import('../features/provider-models/controller.js');
+    const h = fixture({
+        openai_model: '',
+        claude_model: 'claude-opus-5',
+        minimax_model: 'MiniMax-M2.7',
+        cohere_model: 'command-a-03-2025',
+    });
+    const providerOptions = [
+        ['openai', 'gpt-6-sol', 'gpt-6.3-astra'],
+        ['claude', 'claude-opus-5', 'claude-haiku-5-5'],
+        ['minimax', 'MiniMax-M2.7', 'MiniMax-M4-Highspeed'],
+        ['cohere', 'command-a-03-2025', 'command-a-plus-05-2026'],
+    ];
+    const providerIds = new Map();
+    for (const [provider, original] of providerOptions) {
+        const select = new Element('select');
+        h.addOption(select, original);
+        select.value = original;
+        h.selects.set(`#model_${provider}_select`, select);
+        providerIds.set(select, provider);
+    }
+    const backup = {};
+    const picker = createProviderModelsPicker({
+        document: {
+            querySelector: id => h.selects.get(id),
+            createElement: type => new Element(type),
+        },
+        events: h.events, types: h.types,
+        getSettings: () => h.settings,
+        getStartupSettings: () => ({ openai_model: 'gpt-6.3-astra', claude_model: 'claude-haiku-5-5' }),
+        getModelMemory: () => backup,
+        saveModelMemory: models => Object.assign(backup, models),
+        notifyChange(select) {
+            h.settings[`${providerIds.get(select)}_model`] = select.value;
+            h.events.emit(h.types.CHATCOMPLETION_MODEL_CHANGED);
+        },
+    });
+    assert.deepEqual(backup, { openai_model: 'gpt-6.3-astra', claude_model: 'claude-haiku-5-5' });
+    assert.equal(h.settings.minimax_model, 'MiniMax-M2.7');
+    assert.equal(h.settings.cohere_model, 'command-a-03-2025');
+    for (const [provider, original, model] of providerOptions) {
+        const select = h.selects.get(`#model_${provider}_select`);
+        const options = select.options.map(option => option.value);
+        assert.equal(options.filter(value => value === original).length, 1);
+        assert.ok(options.includes(model));
+        for (const [otherProvider, , otherModel] of providerOptions) {
+            if (provider !== otherProvider) assert.ok(!options.includes(otherModel));
+        }
+    }
+    picker.dispose();
+    for (const [provider, original] of providerOptions) {
+        const select = h.selects.get(`#model_${provider}_select`);
+        assert.deepEqual(select.options.map(option => option.value), [original]);
+    }
 });

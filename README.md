@@ -2,7 +2,7 @@
 
 NemoPresetExt is the complete Nemo prompt workstation for SillyTavern. It combines prompt organization, preset and character navigation, reasoning capture, prompt directives, custom dividers, NemoEngine installation, and Nemo Hub in one extension.
 
-**Version:** 6.0.29-beta.15
+**Version:** 6.0.29-beta.16
 
 **Homepage:** https://github.com/NemoVonNirgend/NemoPresetExt
 
@@ -21,6 +21,19 @@ NemoStart is enabled by default. Toggle it in **Extensions → NemoPresetExt →
 ### Scroll to load older messages
 
 In **Extensions → NemoPresetExt → Chat history**, enable **Load older messages as you scroll up**. SillyTavern opens the chat with the number of rows set in **# Messages to Load** and renders older messages in batches as you reach the top. **Show more messages** stays available. The setting is off by default and applies immediately. A **# Messages to Load** value of 0 displays the entire chat as usual.
+
+### 6.0.29 beta.16 · More chat models
+
+The **Nemo Models** group fills gaps in SillyTavern's provider dropdowns. If a model is already present in SillyTavern or supplied by another extension, the existing entry is used.
+
+- **Google AI Studio and Vertex AI** — Gemini Helium. Use the Global region for Helium in Vertex AI.
+- **OpenAI** — GPT-6.3 Astra, GPT-6.2 Sol and Astra, GPT-6.1 Sol and Terra, GPT-6 Sol and Luna.
+- **Anthropic** — Claude Fable 5.2, Opus 5.5, Sonnet 5.5 and Haiku 5.5.
+- **MiniMax** — M4, M4 Highspeed, M3.1 Flash and M3.
+- **Z.ai** — GLM-5.3-Flash and GLM-5.3-FlashX.
+- **Cohere** — Command A+ and Command A Reasoning.
+
+The OpenAI entries use SillyTavern's Chat Completions connection. Function calling availability depends on the model and reasoning effort. Fine-grained reasoning controls depend on the SillyTavern build.
 
 ### 6.0.29 beta.15 · Prompt tray on desktop and mobile
 

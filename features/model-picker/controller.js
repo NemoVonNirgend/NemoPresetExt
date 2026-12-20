@@ -2,7 +2,7 @@
 export function createModelPicker({
     document, getSettings, notifyChange, Observer, events, types,
     getStartupSettings = getSettings, getModelMemory = () => ({}), saveModelMemory = () => {},
-}, providers, modelIds) {
+}, providers) {
     const bindings = new Map();
     const ownedOptions = new Set();
     const ownedGroups = new Set();
@@ -14,7 +14,7 @@ export function createModelPicker({
     const memory = getModelMemory();
     const startup = getStartupSettings();
     let persistedModels = {};
-    for (const { selector, setting } of providers) {
+    for (const { selector, setting, modelIds } of providers) {
         if (modelIds.includes(memory?.[setting])) persistedModels[setting] = memory[setting];
         // The original settings snapshot predates native dropdown initialization.
         // A real non-empty saved choice takes precedence over an older backup.
@@ -24,7 +24,7 @@ export function createModelPicker({
 
     function persistModels() {
         const models = {};
-        for (const { selector, setting } of providers) {
+        for (const { selector, setting, modelIds } of providers) {
             const model = lastModels.get(selector);
             if (modelIds.includes(model)) models[setting] = model;
         }
@@ -34,21 +34,21 @@ export function createModelPicker({
         }
     }
 
-    function refresh(settings = getSettings()) {
+    function refresh(startupSettings) {
         if (disposed || refreshing) return;
         // Native change notifications emit model events synchronously. A repair
         // must finish all providers before those events can start another pass.
         refreshing = true;
         try {
-            syncSelectors(settings);
+            syncSelectors(getSettings(), startupSettings);
             persistModels();
         } finally {
             refreshing = false;
         }
     }
 
-    function syncSelectors(settings) {
-        for (const { selector, setting } of providers) {
+    function syncSelectors(settings, startupSettings) {
+        for (const { selector, setting, modelIds } of providers) {
             const select = document.querySelector(selector);
             const previousBinding = bindings.get(selector);
             if (previousBinding?.select !== select) {
@@ -58,6 +58,11 @@ export function createModelPicker({
             if (!select) continue;
 
             const previousValue = select.value;
+            const startupModel = startupSettings?.[setting];
+            // On boot the host can substitute its default before this extension
+            // loads. Recover the saved choice if its option was missing.
+            const missingStartupModel = modelIds.includes(startupModel)
+                && ![...select.options].some(option => option.value === startupModel);
             let group = [...select.children].find(child => ownedGroups.has(child));
             for (const model of modelIds) {
                 const matches = [...select.options].filter(option => option.value === model);
@@ -92,13 +97,14 @@ export function createModelPicker({
             // observer restores the options. The host may save an empty model.
             // Recover only a blank choice; a newer non-empty setting always wins.
             const fallback = modelIds.includes(previousValue) ? previousValue : lastModels.get(selector);
-            const restoreModel = modelIds.includes(savedModel) ? savedModel
+            const restoreModel = missingStartupModel ? startupModel
+                : modelIds.includes(savedModel) ? savedModel
                 : !savedModel && modelIds.includes(fallback) ? fallback : null;
             const value = restoreModel ?? previousValue;
             if (select.value !== value) select.value = value;
             // Remember native choices too, so switching away releases the old
             // managed model instead of resurrecting it on a later blank field.
-            if (savedModel || value) lastModels.set(selector, savedModel || value);
+            if (savedModel || value) lastModels.set(selector, restoreModel ?? (savedModel || value));
             if (restoreModel && (previousValue !== value || getSettings()?.[setting] !== value)) notifyChange(select);
 
             if (!bindings.has(selector)) {
@@ -121,7 +127,7 @@ export function createModelPicker({
     for (const key of ['SETTINGS_LOADED', 'APP_READY', 'OAI_PRESET_CHANGED_BEFORE', 'OAI_PRESET_CHANGED_AFTER', 'CHATCOMPLETION_SOURCE_CHANGED', 'CHATCOMPLETION_MODEL_CHANGED', 'CONNECTION_PROFILE_LOADED']) {
         listen(key, () => refresh());
     }
-    refresh();
+    refresh(startup);
 
     return {
         dispose() {
